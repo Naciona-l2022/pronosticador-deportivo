@@ -39,24 +39,70 @@ export interface ParleySettlement {
 /** Mercados que se pueden decidir solo con el marcador final. */
 const SCORE_MARKETS = new Set<ParleyLeg['market']>(['Gana', 'Gana o Empata', 'Ambos Marcan', 'Goles'])
 
-const NAME_NOISE = /\b(fc|cf|sc|ac|afc|ce|cd|ud|sd|rc|rcd|sad|ssc|as|club|de|the|and)\b/g
+const NAME_NOISE = /\b(fc|cf|sc|ac|afc|ce|cd|ud|sd|rc|rcd|sad|ssc|as|club|de|del|the|and)\b/g
+
+/** Abreviaturas frecuentes en los feeds → forma completa. */
+const ABBREVIATIONS: [RegExp, string][] = [
+  [/\bman utd\b/g, 'manchester united'],
+  [/\bman\b/g, 'manchester'],
+  [/\butd\b/g, 'united'],
+  [/\bny\b/g, 'new york'],
+  [/\bla\b(?= (lakers|clippers|galaxy|fc))/g, 'los angeles'],
+  [/\bgs\b/g, 'golden state'],
+  [/\bokc\b/g, 'oklahoma city'],
+  [/\bsa\b(?= spurs)/g, 'san antonio'],
+  [/\bst\b/g, 'saint'],
+  [/\bpsg\b/g, 'paris saint germain'],
+  [/\bparis sg\b/g, 'paris saint germain'],
+  [/\bwolves\b/g, 'wolverhampton wanderers'],
+  [/\bspurs\b(?! )/g, 'tottenham hotspur'],
+  [/\bnott m\b|\bnottm\b/g, 'nottingham'],
+  [/\binter\b(?! miami)/g, 'internazionale'],
+  [/\binter milan\b/g, 'internazionale'],
+]
+
+/** Palabras que comparten muchos equipos: no sirven por sí solas para emparejar. */
+const GENERIC_WORDS = new Set([
+  'united', 'city', 'real', 'sporting', 'athletic', 'atletico', 'club', 'deportivo', 'racing',
+  'union', 'olympique', 'borussia', 'inter', 'saint', 'santa', 'san', 'new', 'york', 'los', 'angeles',
+  'state', 'town', 'county', 'rovers', 'wanderers', 'albion', 'hotspur', 'fc',
+])
 
 function teamKey(name: string): string {
-  return normalizeText(name)
-    .replace(/[^a-z0-9 ]/g, ' ')
-    .replace(NAME_NOISE, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
+  let value = normalizeText(name).replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim()
+  for (const [pattern, replacement] of ABBREVIATIONS) value = value.replace(pattern, replacement)
+  return value.replace(NAME_NOISE, ' ').replace(/\s+/g, ' ').trim()
+}
+
+/**
+ * Parecido entre dos nombres de equipo (0 a 1), normalizando tildes, sufijos
+ * ("FC", "CF"), abreviaturas ("NY", "Man Utd") y apodos ("Knicks").
+ */
+export function teamSimilarity(a: string, b: string): number {
+  const left = teamKey(a)
+  const right = teamKey(b)
+  if (!left || !right) return 0
+  if (left === right) return 1
+  const leftWords = left.split(' ')
+  const rightWords = right.split(' ')
+  const distinctive = (words: string[]) => words.filter((word) => word.length > 2 && !GENERIC_WORDS.has(word))
+  const leftKey = distinctive(leftWords)
+  const rightKey = new Set(distinctive(rightWords))
+  const shared = leftKey.filter((word) => rightKey.has(word)).length
+  // "Manchester City" ≠ "Manchester United": cada uno conserva una palabra
+  // genérica propia que el otro no tiene.
+  const leftGeneric = leftWords.filter((word) => GENERIC_WORDS.has(word) && !rightWords.includes(word))
+  const rightGeneric = rightWords.filter((word) => GENERIC_WORDS.has(word) && !leftWords.includes(word))
+  if (leftGeneric.length > 0 && rightGeneric.length > 0) return 0
+  // "Houston Rockets" ⊂ "Houston Rockets Basketball" o apodo compartido ("knicks").
+  if ((` ${left} `.includes(` ${right} `) || ` ${right} `.includes(` ${left} `)) && shared > 0) return 0.9
+  if (shared === 0) return 0
+  return 0.5 + 0.4 * (shared / Math.max(leftKey.length, rightKey.size, 1))
 }
 
 /** Mismo equipo aunque cambie el formato ("Real Betis" / "Real Betis Balompié"). */
 export function sameTeamName(a: string, b: string): boolean {
-  const left = teamKey(a)
-  const right = teamKey(b)
-  if (!left || !right) return false
-  if (left === right || left.includes(right) || right.includes(left)) return true
-  const words = new Set(right.split(' ').filter((word) => word.length > 3))
-  return left.split(' ').some((word) => word.length > 3 && words.has(word))
+  return teamSimilarity(a, b) >= 0.5
 }
 
 /** Clave estable del partido de una pata, para agrupar consultas. */
@@ -77,17 +123,28 @@ export function isSettleableLeg(leg: ParleyLeg): boolean {
 
 /** Lado de la selección dentro del partido, o null si no es un equipo. */
 function selectionSideOf(selection: string, sides: { home: string; away: string }): 'home' | 'away' | null {
-  const isHome = sameTeamName(selection, sides.home)
-  const isAway = sameTeamName(selection, sides.away)
-  if (isHome === isAway) return null
-  return isHome ? 'home' : 'away'
+  const home = teamSimilarity(selection, sides.home)
+  const away = teamSimilarity(selection, sides.away)
+  // Gana el lado más parecido; empate o ninguno parecido → no se adivina.
+  if (Math.max(home, away) < 0.5 || home === away) return null
+  return home > away ? 'home' : 'away'
 }
 
-function scoreFor(team: string, score: FinalScore): number | null {
-  const isHome = sameTeamName(team, score.home)
-  const isAway = sameTeamName(team, score.away)
-  if (isHome === isAway) return null // ambiguo o no coincide
-  return isHome ? score.homeScore : score.awayScore
+/**
+ * Marcador en el orden del partido de la pata. Prueba local/visitante directo
+ * e invertido y se queda con la orientación cuyos nombres coinciden mejor.
+ */
+export function alignScore(
+  sides: { home: string; away: string },
+  score: Pick<FinalScore, 'home' | 'away' | 'homeScore' | 'awayScore'>,
+): { home: number; away: number } | null {
+  const direct = teamSimilarity(sides.home, score.home) + teamSimilarity(sides.away, score.away)
+  const swapped = teamSimilarity(sides.home, score.away) + teamSimilarity(sides.away, score.home)
+  const best = Math.max(direct, swapped)
+  if (best < 1 || direct === swapped) return null
+  return direct > swapped
+    ? { home: score.homeScore, away: score.awayScore }
+    : { home: score.awayScore, away: score.homeScore }
 }
 
 function parseLine(line: string): { side: 'over' | 'under'; point: number } | null {
@@ -107,11 +164,11 @@ export function evaluateLeg(leg: ParleyLeg, score: FinalScore | null): LegOutcom
 
   const sides = parseEvent(leg.event)
   if (!sides) return { status: 'pending', reason: 'Partido sin equipos identificables' }
-  const home = scoreFor(sides.home, score)
-  const away = scoreFor(sides.away, score)
-  if (home === null || away === null) {
+  const aligned = alignScore(sides, score)
+  if (!aligned) {
     return { status: 'pending', reason: 'El resultado no coincide con los equipos de la pata' }
   }
+  const { home, away } = aligned
   const result = (won: boolean): LegOutcome => ({ status: won ? 'won' : 'lost', score })
 
   switch (leg.market) {

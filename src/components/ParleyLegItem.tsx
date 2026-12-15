@@ -2,7 +2,7 @@ import type { LegMatchState } from '../services/matchCenterService'
 import type { FormResult, ParleyLeg } from '../types'
 import { formatOdds, formatProbability } from '../utils/format'
 import { formatKickoff, parseEvent } from '../utils/matches'
-import { evaluateLeg, sameTeamName } from '../utils/parleySettlement'
+import { alignScore, evaluateLeg } from '../utils/parleySettlement'
 import { SPORTS_META } from '../utils/parley'
 import { impliedProbability } from '../utils/parleyCalculator'
 import { ChevronDownIcon, SportIcon } from './icons'
@@ -44,29 +44,59 @@ function MetricRow({ label, value }: { label: string; value: string }) {
 function scoreInEventOrder(leg: ParleyLeg, state: LegMatchState): string | null {
   if (state.homeScore === null || state.awayScore === null) return null
   const sides = parseEvent(leg.event)
-  const swapped = sides ? sameTeamName(state.home, sides.away) && sameTeamName(state.away, sides.home) : false
-  return swapped ? `${state.awayScore}-${state.homeScore}` : `${state.homeScore}-${state.awayScore}`
+  const aligned = sides
+    ? alignScore(sides, {
+        home: state.home,
+        away: state.away,
+        homeScore: state.homeScore,
+        awayScore: state.awayScore,
+      })
+    : null
+  return aligned ? `${aligned.home}-${aligned.away}` : `${state.homeScore}-${state.awayScore}`
 }
 
-/**
- * Estado del partido de la pata: Próximo / En vivo / Finalizado (con marcador
- * y si la pata se cumplió). Los datos de respaldo no tienen partido real.
- */
-function MatchStatusBadge({ leg, state }: { leg: ParleyLeg; state: LegMatchState | null }) {
+type LegResult = 'ganada' | 'perdida' | 'en_juego' | 'pendiente'
+
+/** Resultado de la pata según el estado del partido y su mercado. */
+function legResult(leg: ParleyLeg, state: LegMatchState | null): { result: LegResult; reason: string } {
+  if (!leg.inicio) return { result: 'pendiente', reason: 'Datos de respaldo: sin partido real que evaluar' }
+  if (!state || state.status === 'upcoming') return { result: 'pendiente', reason: 'El partido no ha empezado' }
+  if (state.status === 'live') return { result: 'en_juego', reason: 'Partido en juego' }
+  if (state.status === 'postponed') return { result: 'pendiente', reason: 'Partido aplazado' }
+  if (state.status !== 'finished' || state.homeScore === null || state.awayScore === null) {
+    return { result: 'pendiente', reason: 'Ningún feed confirma el resultado final' }
+  }
+  const outcome = evaluateLeg(leg, {
+    home: state.home,
+    away: state.away,
+    homeScore: state.homeScore,
+    awayScore: state.awayScore,
+    source: state.source,
+  })
+  if (outcome.status === 'won') return { result: 'ganada', reason: `Resultado final (${state.source})` }
+  if (outcome.status === 'lost') return { result: 'perdida', reason: `Resultado final (${state.source})` }
+  return { result: 'pendiente', reason: outcome.reason }
+}
+
+const RESULT_BADGE: Record<LegResult, { label: string; className: string }> = {
+  ganada: { label: '✓ Ganada', className: 'border-emerald-400/40 bg-emerald-400/15 text-emerald-200' },
+  perdida: { label: '✗ Perdida', className: 'border-rose-400/45 bg-rose-500/15 text-rose-200' },
+  en_juego: { label: '● En juego', className: 'border-amber-400/40 bg-amber-400/10 text-amber-200' },
+  pendiente: { label: 'Pendiente', className: 'border-line/80 bg-white/[0.04] text-slate-300' },
+}
+
+/** Línea con el estado del partido: Próximo / En vivo / Finalizado + marcador. */
+function MatchStatusLine({ leg, state }: { leg: ParleyLeg; state: LegMatchState | null }) {
   if (!leg.inicio) return null
   const score = state ? scoreInEventOrder(leg, state) : null
-  const base = 'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-semibold whitespace-nowrap'
+  const base = 'inline-flex items-center gap-1 text-[10.5px] whitespace-nowrap'
 
   if (!state || state.status === 'upcoming') {
-    return (
-      <span className={`${base} border-line/80 bg-white/[0.03] text-slate-300`}>
-        Próximo · {formatKickoff(leg.inicio)}
-      </span>
-    )
+    return <span className={`${base} text-slate-400`}>Próximo · {formatKickoff(leg.inicio)}</span>
   }
   if (state.status === 'live') {
     return (
-      <span className={`${base} border-rose-400/30 bg-rose-400/10 text-rose-200`} title={`Fuente: ${state.source}`}>
+      <span className={`${base} font-semibold text-rose-200`} title={`Fuente: ${state.source}`}>
         <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-hidden="true" />
         En vivo{state.detail ? ` · ${state.detail}` : ''}
         {score ? <span className="font-mono">· {score}</span> : null}
@@ -74,31 +104,18 @@ function MatchStatusBadge({ leg, state }: { leg: ParleyLeg; state: LegMatchState
     )
   }
   if (state.status === 'finished') {
-    const outcome = evaluateLeg(leg, score && state.homeScore !== null && state.awayScore !== null
-      ? { home: state.home, away: state.away, homeScore: state.homeScore, awayScore: state.awayScore, source: state.source }
-      : null)
     return (
-      <span className="inline-flex flex-wrap items-center gap-1">
-        <span className={`${base} border-slate-400/25 bg-slate-400/10 text-slate-200`} title={`Fuente: ${state.source}`}>
-          Finalizado{score ? <span className="font-mono">· {score}</span> : null}
-        </span>
-        {outcome.status === 'won' ? (
-          <span className={`${base} border-emerald-400/30 bg-emerald-400/10 text-emerald-300`}>✓ Cumplida</span>
-        ) : outcome.status === 'lost' ? (
-          <span className={`${base} border-rose-400/30 bg-rose-400/10 text-rose-300`}>✗ Fallada</span>
-        ) : (
-          <span className={`${base} border-line/80 bg-white/[0.03] text-slate-400`} title={outcome.reason}>
-            Sin evaluar
-          </span>
-        )}
+      <span className={`${base} font-semibold text-slate-200`} title={`Fuente: ${state.source}`}>
+        Finalizado{score ? <span className="font-mono">· {score}</span> : null}
+        <span className="font-normal text-slate-500">· {state.source}</span>
       </span>
     )
   }
   if (state.status === 'postponed') {
-    return <span className={`${base} border-amber-400/30 bg-amber-400/10 text-amber-200`}>Aplazado</span>
+    return <span className={`${base} text-amber-200`}>Aplazado</span>
   }
   return (
-    <span className={`${base} border-line/80 bg-white/[0.03] text-slate-400`} title="Ningún feed confirma el estado de este partido">
+    <span className={`${base} text-slate-400`} title="Ningún feed confirma el estado de este partido">
       Sin confirmar · {formatKickoff(leg.inicio)}
     </span>
   )
@@ -108,6 +125,8 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
   const sport = SPORTS_META[leg.sport]
   const research = leg.investigacion
   const consensus = leg.consenso ?? null
+  const { result, reason } = legResult(leg, matchState)
+  const resultBadge = RESULT_BADGE[result]
 
   return (
     <li className="p-3 transition-colors hover:bg-white/[0.025]">
@@ -131,6 +150,13 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
           </div>
 
           <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
+            <span
+              className={`rounded border px-1.5 py-0.5 text-[10.5px] font-bold whitespace-nowrap ${resultBadge.className}`}
+              title={reason}
+              aria-label={`Resultado de la pata: ${resultBadge.label.replace(/^[✓✗●] /, '')}`}
+            >
+              {resultBadge.label}
+            </span>
             <span className="inline-flex items-center gap-1 rounded border border-line/80 bg-white/[0.04] px-1.5 py-0.5 font-medium text-slate-300">
               <SportIcon sport={leg.sport} className={`h-3 w-3 ${sport.iconClass}`} />
               {leg.market}
@@ -155,7 +181,7 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
 
           {leg.inicio ? (
             <div className="mt-1">
-              <MatchStatusBadge leg={leg} state={matchState} />
+              <MatchStatusLine leg={leg} state={matchState} />
             </div>
           ) : null}
 

@@ -36,8 +36,11 @@ import { RefreshIcon } from './components/icons'
 const STAKE_STORAGE_KEY = 'pronosticador-pro:stake'
 const CUSTOM_PARLEYS_STORAGE_KEY = 'pronosticador-pro:custom-parleys'
 const RESULTS_STORAGE_KEY = 'pronosticador-pro:results'
-/** Parleys que el usuario liquidó o corrigió a mano: la liquidación automática no los toca. */
-const MANUAL_RESULTS_STORAGE_KEY = 'pronosticador-pro:results-manual'
+/**
+ * Versión anterior: lista de parleys "bloqueados" (incluía los que solo se
+ * pusieron en Pendiente). Ya no se usa: el bloqueo es un cierre manual vigente.
+ */
+const LEGACY_MANUAL_RESULTS_STORAGE_KEY = 'pronosticador-pro:results-manual'
 /**
  * Cada cuánto se vuelven a buscar resultados finalizados. ESPN es gratis; The
  * Odds API solo se usa en ligas sin ESPN y con caché de 20 min.
@@ -135,14 +138,19 @@ function readStoredResults(): Record<string, ParleyResultRecord> {
   }
 }
 
-function readManualResultIds(): string[] {
+/**
+ * Un parley está bloqueado para la liquidación automática solo si el usuario
+ * lo cerró a mano como Ganado o Perdido. Pendiente = automático.
+ */
+function isManuallyClosed(record: ParleyResultRecord | undefined): boolean {
+  return record !== undefined && record.origen !== 'auto'
+}
+
+function clearLegacyManualLocks() {
   try {
-    const parsed: unknown = JSON.parse(
-      window.localStorage.getItem(MANUAL_RESULTS_STORAGE_KEY) ?? '[]',
-    )
-    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : []
+    window.localStorage.removeItem(LEGACY_MANUAL_RESULTS_STORAGE_KEY)
   } catch {
-    return []
+    // Sin acceso a localStorage: no hay nada que limpiar.
   }
 }
 
@@ -153,7 +161,6 @@ function App() {
   const [results, setResults] = useState<Record<string, ParleyResultRecord>>(
     readStoredResults,
   )
-  const [manualResultIds, setManualResultIds] = useState<string[]>(readManualResultIds)
   const [settlementTick, setSettlementTick] = useState(0)
   const [legStates, setLegStates] = useState<ReadonlyMap<string, LegMatchState>>(() => new Map())
   const [reevaluating, setReevaluating] = useState(false)
@@ -240,15 +247,8 @@ function App() {
   }
 
   function handleResultChange(parley: Parley, status: ParleyResultStatus) {
-    // Ganado/Perdido a mano bloquean la liquidación automática de este parley.
-    // Volver a "Pendiente" lo desbloquea: se vuelve a evaluar con los resultados.
-    setManualResultIds((current) =>
-      status === 'pendiente'
-        ? current.filter((id) => id !== parley.id)
-        : current.includes(parley.id)
-          ? current
-          : [...current, parley.id],
-    )
+    // Ganado/Perdido a mano quedan como cierre manual y bloquean la
+    // liquidación automática. Volver a "Pendiente" lo devuelve a automático.
     if (status === 'pendiente') setSettlementTick((value) => value + 1)
     setResults((current) => {
       if (status === 'pendiente') {
@@ -325,22 +325,13 @@ function App() {
     }
   }, [results])
 
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        MANUAL_RESULTS_STORAGE_KEY,
-        JSON.stringify(manualResultIds),
-      )
-    } catch {
-      // Sin persistencia si el navegador la bloquea.
-    }
-  }, [manualResultIds])
+  useEffect(clearLegacyManualLocks, [])
 
   // Valores actuales para la liquidación automática (async) sin relanzarla.
-  const settlementState = useRef({ results, manualResultIds, stake, parleys: allParleys })
+  const settlementState = useRef({ results, stake, parleys: allParleys })
   useEffect(() => {
-    settlementState.current = { results, manualResultIds, stake, parleys: allParleys }
-  }, [results, manualResultIds, stake, allParleys])
+    settlementState.current = { results, stake, parleys: allParleys }
+  }, [results, stake, allParleys])
   const settlementRun = useRef(0)
 
   /**
@@ -360,7 +351,8 @@ function App() {
     const latest = settlementState.current
     const updates: Record<string, ParleyResultRecord> = {}
     for (const parley of latest.parleys) {
-      if (latest.manualResultIds.includes(parley.id) || parley.id in latest.results) continue
+      // Cierre manual (Ganado/Perdido) o ya liquidado: no se toca.
+      if (isManuallyClosed(latest.results[parley.id]) || parley.id in latest.results) continue
       if (!parley.legs.some(isSettleableLeg)) continue
       const settlement = evaluateParley(parley.legs, finals)
       if (settlement.status === 'pendiente') continue

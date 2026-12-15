@@ -22,7 +22,6 @@ import {
   type FinalScore,
 } from '../utils/parleySettlement'
 import { parseEvent } from '../utils/matches'
-import { normalizeText } from '../utils/format'
 import { DAY_MS, addDays, bogotaDateKey, bogotaMidnight, weekDays, weekRange } from '../utils/week'
 import { fetchLiveDay, hasLiveFeed, inferLeagueKey, type LiveGame } from './liveScoreService'
 import { sportsDbGet } from './sportsDbClient'
@@ -319,20 +318,9 @@ function isoOrNull(value: string | null): string | null {
   return Number.isNaN(time) ? null : new Date(time).toISOString()
 }
 
-const NAME_NOISE = /\b(fc|cf|sc|ac|afc|sv|ssc|as|cd|ud|rc|club|de|the|and|&)\b/g
-
-function teamKey(name: string): string {
-  return normalizeText(name).replace(/[^a-z0-9 ]/g, ' ').replace(NAME_NOISE, ' ').replace(/\s+/g, ' ').trim()
-}
-
+/** Misma comparación normalizada que la liquidación de parleys. */
 export function sameTeam(a: string, b: string): boolean {
-  const left = teamKey(a)
-  const right = teamKey(b)
-  if (!left || !right) return false
-  if (left === right || left.includes(right) || right.includes(left)) return true
-  const leftWords = left.split(' ').filter((word) => word.length > 3)
-  const rightWords = new Set(right.split(' ').filter((word) => word.length > 3))
-  return leftWords.some((word) => rightWords.has(word))
+  return sameTeamName(a, b)
 }
 
 /* ------------------------------------------------------------------ */
