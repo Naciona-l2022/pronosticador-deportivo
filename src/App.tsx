@@ -330,6 +330,10 @@ function App({ headerActions, uid = null }: AppProps) {
     }))
   }
 
+  function scrollToParleys() {
+    document.getElementById('parleys-del-dia')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
+
   function scrollToBuilder() {
     document.getElementById('armar-parley')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
@@ -401,39 +405,64 @@ function App({ headerActions, uid = null }: AppProps) {
     return buckets
   }, [allParleys, todayKey])
 
-  // Días con parleys antes de hoy (más reciente primero) para el selector.
-  const pastDayOptions = useMemo(() => {
+  // Días con parleys de la pestaña (anteriores: más reciente primero;
+  // próximos: más cercano primero) para el selector de día exacto.
+  const dayOptions = useMemo(() => {
+    if (dayView === 'hoy') return []
     const counts = new Map<string, number>()
-    for (const parley of parleysByView.anteriores) {
+    for (const parley of parleysByView[dayView]) {
       const key = parleyDayKey(parley)
       counts.set(key, (counts.get(key) ?? 0) + 1)
     }
-    return [...counts.entries()]
-      .sort(([a], [b]) => (a === NO_DATE_KEY ? 1 : b === NO_DATE_KEY ? -1 : b.localeCompare(a)))
-      .map(([key, count]) => ({ key, count }))
-  }, [parleysByView])
+    return [...counts.entries()].map(([key, count]) => ({ key, count }))
+  }, [dayView, parleysByView])
 
-  // El día elegido se respeta aunque se quede sin parleys (estado vacío de
-  // esa fecha). Si ya no es anterior a hoy (cambió el día), vuelve a "Todos".
+  // Día exacto elegido (en el selector de la lista o en el del centro de
+  // partidos). Se respeta aunque no tenga parleys (estado vacío de esa fecha);
+  // solo vale si pertenece a la pestaña activa.
   const activePastDay =
-    pastDay === ALL_PAST_DAYS || pastDay === NO_DATE_KEY || pastDay < todayKey ? pastDay : ALL_PAST_DAYS
-  const pickerOptions = useMemo(
-    () =>
-      activePastDay === ALL_PAST_DAYS || pastDayOptions.some((option) => option.key === activePastDay)
-        ? pastDayOptions
-        : [...pastDayOptions, { key: activePastDay, count: 0 }].sort((a, b) =>
-            a.key === NO_DATE_KEY ? 1 : b.key === NO_DATE_KEY ? -1 : b.key.localeCompare(a.key),
-          ),
-    [pastDayOptions, activePastDay],
+    pastDay === ALL_PAST_DAYS ||
+    (dayView === 'anteriores' && (pastDay === NO_DATE_KEY || pastDay < todayKey)) ||
+    (dayView === 'proximos' && pastDay !== NO_DATE_KEY && pastDay > todayKey)
+      ? pastDay
+      : ALL_PAST_DAYS
+  const pickerOptions = useMemo(() => {
+    const options =
+      activePastDay === ALL_PAST_DAYS || dayOptions.some((option) => option.key === activePastDay)
+        ? dayOptions
+        : [...dayOptions, { key: activePastDay, count: 0 }]
+    const sign = dayView === 'proximos' ? 1 : -1
+    return [...options].sort((x, y) =>
+      x.key === NO_DATE_KEY ? 1 : y.key === NO_DATE_KEY ? -1 : sign * x.key.localeCompare(y.key),
+    )
+  }, [dayOptions, activePastDay, dayView])
+
+  // Solo sale del grupo de su pestaña (un día anterior nunca incluye los de
+  // hoy) y un día sin parleys queda vacío, sin respaldo a otra lista.
+  const viewParleys = useMemo(() => {
+    const own = parleysByView[dayView].filter((parley) => parleyDayView(parley, todayKey) === dayView)
+    return dayView === 'hoy' || activePastDay === ALL_PAST_DAYS ? own : parleysOfDay(own, activePastDay)
+  }, [dayView, activePastDay, parleysByView, todayKey])
+
+  /** Lleva la lista de parleys a un día concreto (YYYY-MM-DD, hora de Colombia). */
+  const showParleysOfDay = useCallback(
+    (dayKey: string) => {
+      if (dayKey === todayKey) {
+        setDayView('hoy')
+        setPastDay(ALL_PAST_DAYS)
+      } else {
+        setDayView(dayKey < todayKey ? 'anteriores' : 'proximos')
+        setPastDay(dayKey)
+      }
+    },
+    [todayKey],
   )
 
-  // Solo sale del grupo de su pestaña: un día anterior nunca incluye los de
-  // hoy, y un día sin parleys queda vacío (sin respaldo a otra lista).
-  const viewParleys = useMemo(() => {
-    if (dayView !== 'anteriores') return parleysByView[dayView]
-    const past = parleysByView.anteriores.filter((parley) => parleyDayView(parley, todayKey) === 'anteriores')
-    return activePastDay === ALL_PAST_DAYS ? past : parleysOfDay(past, activePastDay)
-  }, [dayView, activePastDay, parleysByView, todayKey])
+  // Cambiar de pestaña a mano muestra todos sus días.
+  function changeDayView(view: ParleyDayView) {
+    setDayView(view)
+    setPastDay(ALL_PAST_DAYS)
+  }
 
   const filteredParleys = useMemo(
     () => filterParleys(viewParleys, filters),
@@ -736,6 +765,8 @@ function App({ headerActions, uid = null }: AppProps) {
             onTicketRequest={requestTicket}
             onOpenBuilder={scrollToBuilder}
             onFinishedScores={handleFinishedScores}
+            onDayChange={showParleysOfDay}
+            onShowDayParleys={scrollToParleys}
           />
 
           <DailyGenerator
@@ -791,6 +822,7 @@ function App({ headerActions, uid = null }: AppProps) {
             </div>
           </div>
 
+          <div id="parleys-del-dia" className="scroll-mt-28" aria-hidden="true" />
           <DayViewTabs
             value={dayView}
             counts={{
@@ -798,10 +830,10 @@ function App({ headerActions, uid = null }: AppProps) {
               proximos: parleysByView.proximos.length,
               anteriores: parleysByView.anteriores.length,
             }}
-            onChange={setDayView}
+            onChange={changeDayView}
           />
 
-          {dayView === 'anteriores' && pickerOptions.length > 0 ? (
+          {dayView !== 'hoy' && pickerOptions.length > 0 ? (
             <PastDayPicker
               value={activePastDay}
               options={pickerOptions}
@@ -812,10 +844,10 @@ function App({ headerActions, uid = null }: AppProps) {
 
           <div className="mt-6">
             {viewParleys.length === 0 ? (
-              dayView === 'anteriores' && activePastDay !== ALL_PAST_DAYS ? (
+              dayView !== 'hoy' && activePastDay !== ALL_PAST_DAYS ? (
                 <EmptyState
                   title={`Sin parleys · ${pastDayLabel(activePastDay, todayKey)}`}
-                  message="Ese día no tiene parleys guardados. Los de hoy están en la pestaña Hoy."
+                  message="No hay parleys guardados ni generados en esta fecha. Los de hoy están en la pestaña Hoy."
                 />
               ) : (
                 <EmptyState
@@ -916,7 +948,8 @@ const ALL_PAST_DAYS = 'todos'
 /** "Ayer · Lun 14 dic" o "Sáb 12 dic" (fecha real, hora de Colombia). */
 function pastDayLabel(key: string, todayKey: string): string {
   if (key === NO_DATE_KEY) return 'Fecha sin confirmar'
-  return formatParleyDay(key, todayKey) === 'Ayer' ? `Ayer · ${formatShortDay(key)}` : formatShortDay(key)
+  const relative = formatParleyDay(key, todayKey)
+  return relative === 'Ayer' || relative === 'Mañana' ? `${relative} · ${formatShortDay(key)}` : formatShortDay(key)
 }
 
 /** Selector de un día anterior exacto (hora de Colombia). */
@@ -936,7 +969,7 @@ function PastDayPicker({
   return (
     <div
       role="group"
-      aria-label="Elegir un día anterior"
+      aria-label="Elegir un día"
       className="mt-3 flex max-w-full min-w-0 flex-wrap items-center gap-1.5"
     >
       <span className="mr-0.5 text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">Día</span>

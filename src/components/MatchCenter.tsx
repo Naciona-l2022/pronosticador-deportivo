@@ -43,6 +43,10 @@ interface MatchCenterProps {
   onOpenBuilder: () => void
   /** Se llama cuando cambian los resultados finales (para liquidar parleys). */
   onFinishedScores?: (signature: string) => void
+  /** Día elegido en el selector (YYYY-MM-DD, hora de Colombia): sincroniza la lista de parleys. */
+  onDayChange?: (dayKey: string) => void
+  /** Lleva la vista a la lista de parleys del día elegido. */
+  onShowDayParleys?: () => void
 }
 
 type StatusTab = 'todos' | 'live' | 'finished' | 'upcoming'
@@ -491,6 +495,8 @@ export function MatchCenter({
   onTicketRequest,
   onOpenBuilder,
   onFinishedScores,
+  onDayChange,
+  onShowDayParleys,
 }: MatchCenterProps) {
   // Fecha de hoy (Bogotá) fijada al montar.
   const [todayKey] = useState(() => bogotaDateKey(Date.now()))
@@ -680,13 +686,16 @@ export function MatchCenter({
   function moveWeek(delta: number) {
     const next = addDays(weekStart, delta * 7)
     setWeekStart(next)
-    setDay(weekStartKey(todayKey) === next ? todayKey : 'week')
+    const backToToday = weekStartKey(todayKey) === next
+    setDay(backToToday ? todayKey : 'week')
+    if (backToToday) onDayChange?.(todayKey)
     setVisibleRows(ROWS_PER_PAGE)
   }
 
   function goToday() {
     setWeekStart(weekStartKey(todayKey))
     setDay(todayKey)
+    onDayChange?.(todayKey)
     setVisibleRows(ROWS_PER_PAGE)
   }
 
@@ -831,6 +840,7 @@ export function MatchCenter({
                     type="button"
                     onClick={() => {
                       setDay(key)
+                      onDayChange?.(key)
                       setVisibleRows(ROWS_PER_PAGE)
                     }}
                     aria-pressed={active}
@@ -867,6 +877,15 @@ export function MatchCenter({
               className="mt-1.5 ml-3 text-[11px] font-semibold text-acid hover:underline sm:ml-4"
             >
               Volver a hoy
+            </button>
+          ) : null}
+          {day !== 'week' && onShowDayParleys ? (
+            <button
+              type="button"
+              onClick={onShowDayParleys}
+              className="mt-1.5 ml-3 text-[11px] font-semibold text-acid hover:underline sm:ml-4"
+            >
+              Ver parleys de {day === todayKey ? 'hoy' : formatDayChip(day).replace(/^./, (letter) => letter.toUpperCase())} ↓
             </button>
           ) : null}
 
