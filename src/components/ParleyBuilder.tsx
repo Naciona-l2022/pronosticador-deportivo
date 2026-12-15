@@ -406,9 +406,10 @@ export function ParleyBuilder({
                     <div className="mt-1.5 grid gap-1.5 sm:grid-cols-2">
                       {selections.map(({ selection, started }) => {
                         const selected = selectedIds.has(selection.id)
+                        // Hora local de Colombia (COT, UTC−5), nunca la del servidor.
                         const kickoff = started
-                          ? `En juego · desde ${formatLocalTime(selection.inicio as string)}`
-                          : formatRelativeKickoff(selection.inicio)
+                          ? `En juego · desde ${formatLocalTime(selection.inicio as string)} COT`
+                          : `${formatRelativeKickoff(selection.inicio)} COT`
 
                         return (
                           <button
@@ -441,14 +442,19 @@ export function ParleyBuilder({
                                 >
                                   {kickoff}
                                 </span>
-                                <span className="truncate text-slate-500">· {selection.competition}</span>
+                                <span className="truncate text-slate-500" title={selection.competition}>
+                                  · {selection.competition}
+                                </span>
                               </span>
                               <span className="mt-1 flex items-center gap-1 text-[10.5px] text-slate-400">
                                 <span className="truncate">
                                   {selection.market} · {selection.line}
                                 </span>
-                                <span className="ml-auto shrink-0 rounded border border-emerald-400/25 bg-emerald-400/10 px-1 py-px text-[10px] font-semibold whitespace-nowrap text-emerald-300">
-                                  Cuota real
+                                <span
+                                  className="ml-auto shrink-0 rounded border border-emerald-400/25 bg-emerald-400/10 px-1 py-px text-[10px] font-semibold whitespace-nowrap text-emerald-300"
+                                  title="Cuota real de The Odds API (mediana entre casas)"
+                                >
+                                  Cuota real · API
                                 </span>
                               </span>
                             </span>

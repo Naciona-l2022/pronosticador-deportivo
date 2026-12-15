@@ -17,7 +17,7 @@ const REAL_SOURCE: DataSourceLabel = 'API deportiva'
 const REQUEST_TIMEOUT_MS = 8000
 
 /** Caché de la sesión: evita gastar peticiones de la API en cada recarga. */
-const CACHE_STORAGE_KEY = 'pronosticador-pro:sports-data:v4'
+const CACHE_STORAGE_KEY = 'pronosticador-pro:sports-data:v5'
 const CACHE_TTL_MS = 30 * 60 * 1000
 /** Tras un fallo de la API se reintenta pronto, pero no en cada clic. */
 const FALLBACK_RETRY_MS = 60 * 1000
@@ -31,9 +31,15 @@ const FALLBACK_RETRY_MS = 60 * 1000
  * The Odds API cobra por liga y mercado, no por partido.
  */
 const MAX_EVENTS_PER_LEAGUE = 12
-/** Ligas de fútbol con cuotas por carga (cada una cuesta créditos). */
-const MAX_SOCCER_LEAGUES = 2
-/** Candidatas de fútbol, en orden de preferencia (ligas y copas). */
+/**
+ * Competiciones con cuotas por carga y deporte. Se eligen entre TODAS las
+ * activas de la API que tienen partidos hoy o mañana (consulta gratuita), no
+ * de una lista fija. Cada una cuesta créditos de /odds (mercados × regiones).
+ */
+const MAX_LEAGUES: Record<Sport, number> = { futbol: 4, baloncesto: 2, tenis: 2 }
+/** Solo las primeras de fútbol piden también goles (totals): las demás, 1x2. */
+const SOCCER_TOTALS_LEAGUES = 2
+/** Orden de preferencia en fútbol (ligas y copas); el resto, por cantidad de partidos. */
 const SOCCER_PREFERRED = [
   'soccer_epl',
   'soccer_spain_la_liga',
@@ -68,7 +74,13 @@ const SOCCER_SOUTH_AMERICA = [
   'soccer_brazil_serie_b',
   'soccer_chile_campeonato',
 ]
-const BASKETBALL_PREFERRED = ['basketball_nba', 'basketball_euroleague']
+const BASKETBALL_PREFERRED = ['basketball_nba', 'basketball_euroleague', 'basketball_ncaab']
+/** Grupo de /v4/sports para cada deporte de la app. */
+const SPORT_GROUPS: Record<Sport, string> = {
+  futbol: 'Soccer',
+  baloncesto: 'Basketball',
+  tenis: 'Tennis',
+}
 /** Línea de goles de referencia para desempatar entre casas. */
 const REFERENCE_GOALS_LINE = 2.5
 
@@ -123,7 +135,20 @@ interface CachedEntry {
   snapshot: SportsDataSnapshot
 }
 
-class SportsApiError extends Error {}
+class SportsApiError extends Error {
+  /** Código HTTP, si la API respondió. */
+  readonly status: number | null
+
+  constructor(message: string, status: number | null = null) {
+    super(message)
+    this.status = status
+  }
+}
+
+/** 404/422: competición sin datos o consulta no válida para ella. Se ignora en silencio. */
+function isIgnorableLeagueError(error: unknown): boolean {
+  return error instanceof SportsApiError && (error.status === 404 || error.status === 422)
+}
 
 /* -------------------------------------------------------------------------- */
 /*                                Utilidades                                  */
@@ -349,7 +374,7 @@ async function requestJson(
       remainingHeader === null ? Number.NaN : Number.parseFloat(remainingHeader)
     const remaining = Number.isFinite(remainingValue) ? remainingValue : null
 
-    if (!response.ok) throw new SportsApiError(statusMessage(response.status))
+    if (!response.ok) throw new SportsApiError(statusMessage(response.status), response.status)
 
     try {
       return { data: await response.json(), remaining }
@@ -407,10 +432,13 @@ function apiTime(time: number): string {
   return new Date(time).toISOString().replace(/\.\d{3}Z$/, 'Z')
 }
 
-/** Consultas /events simultáneas por deporte (evita el 429 por ráfaga). */
-const EVENTS_BATCH = 2
+/** Consultas /events simultáneas (evita el 429 por ráfaga). */
+const EVENTS_BATCH = 3
 
-/** Partidos de una liga en la ventana (/events es gratis). null si falla. */
+/**
+ * Partidos de una liga en la ventana (/events es gratis). 0 si la API dice
+ * 404/422 (competición sin datos); null si no se pudo saber (red, 429…).
+ */
 async function countEventsInWindow(
   config: ApiConfig,
   key: string,
@@ -425,68 +453,75 @@ async function countEventsInWindow(
       }),
     )
     return Array.isArray(data) ? data.length : 0
-  } catch {
-    return null
+  } catch (error) {
+    return isIgnorableLeagueError(error) ? 0 : null
   }
 }
 
-/**
- * Recorre las candidatas en orden de preferencia, de a dos (sin ráfagas que
- * provoquen 429), y se queda con las primeras que tienen partidos en la
- * ventana. Si /events falla, la liga se prueba igual con /odds.
- */
-async function pickWithEvents(
+/** Cuenta los partidos de hoy/mañana de todas las competiciones, de a pocas. */
+async function countAllEvents(
   config: ApiConfig,
-  candidates: string[],
-  limit: number,
+  keys: string[],
   window: { from: number; to: number },
-): Promise<string[]> {
-  const picked: string[] = []
-  for (let index = 0; index < candidates.length && picked.length < limit; index += EVENTS_BATCH) {
-    const batch = candidates.slice(index, index + EVENTS_BATCH)
-    const counts = await Promise.all(batch.map((key) => countEventsInWindow(config, key, window)))
-    batch.forEach((key, position) => {
-      const count = counts[position]
-      if (picked.length < limit && (count === null || count > 0)) picked.push(key)
-    })
+): Promise<Map<string, number | null>> {
+  const counts = new Map<string, number | null>()
+  for (let index = 0; index < keys.length; index += EVENTS_BATCH) {
+    const batch = keys.slice(index, index + EVENTS_BATCH)
+    const values = await Promise.all(batch.map((key) => countEventsInWindow(config, key, window)))
+    batch.forEach((key, position) => counts.set(key, values[position]))
   }
-  return picked
+  return counts
+}
+
+/** Orden de un deporte: preferidas primero (en su orden), luego más partidos. */
+function rankLeagues(keys: string[], preferred: string[], counts: Map<string, number | null>): string[] {
+  const rank = (key: string) => {
+    const position = preferred.indexOf(key)
+    return position === -1 ? preferred.length : position
+  }
+  return [...keys].sort(
+    (left, right) =>
+      rank(left) - rank(right) || (counts.get(right) ?? 0) - (counts.get(left) ?? 0) || left.localeCompare(right),
+  )
 }
 
 /**
- * Elige pocas ligas por deporte para cuidar los créditos: las que tienen
- * partidos HOY o MAÑANA (consultado gratis), en orden de preferencia. Así una
- * copa con jornada entre semana entra aunque las ligas grandes no jueguen.
+ * Elige, por deporte, las competiciones activas con partidos HOY o MAÑANA
+ * (hora de Colombia) entre todas las de la API: ligas, copas nacionales y de
+ * liga, torneos internacionales. Las que devuelven vacío, 404 o 422 se
+ * descartan sin afectar al resto. Si /events no responde para ninguna, se
+ * usan las preferidas activas para no quedarse sin cuotas.
  */
 async function planLeagues(
   config: ApiConfig,
   active: OddsSport[],
   window: { from: number; to: number },
 ): Promise<LeagueRequest[]> {
-  const activeKeys = new Set(active.map((sport) => sport.key))
-  const tennisCandidates = active
-    .filter((sport) => sport.group === 'Tennis')
-    .map((sport) => sport.key)
-    .sort((left, right) => {
-      const rank = (key: string) =>
-        key.startsWith('tennis_atp') ? 0 : key.startsWith('tennis_wta') ? 1 : 2
-      return rank(left) - rank(right)
-    })
+  const keysBySport = Object.fromEntries(
+    SPORT_ORDER.map((sport) => [
+      sport,
+      active.filter((item) => item.group === SPORT_GROUPS[sport]).map((item) => item.key),
+    ]),
+  ) as Record<Sport, string[]>
+  const counts = await countAllEvents(config, SPORT_ORDER.flatMap((sport) => keysBySport[sport]), window)
+  const unknownAll = [...counts.values()].every((count) => count === null)
 
-  const [southAmerica, otherSoccer, basketball, tennis] = await Promise.all([
-    // Un cupo de fútbol se reserva para Sudamérica si tiene jornada con cuotas.
-    pickWithEvents(config, SOCCER_SOUTH_AMERICA.filter((key) => activeKeys.has(key)), 1, window),
-    pickWithEvents(config, SOCCER_PREFERRED.filter((key) => activeKeys.has(key)), MAX_SOCCER_LEAGUES, window),
-    pickWithEvents(config, BASKETBALL_PREFERRED.filter((key) => activeKeys.has(key)), 1, window),
-    pickWithEvents(config, tennisCandidates, 1, window),
-  ])
+  const preferred: Record<Sport, string[]> = {
+    // Sudamérica primero: si tiene jornada con cuotas, entra siempre.
+    futbol: [...SOCCER_SOUTH_AMERICA, ...SOCCER_PREFERRED],
+    baloncesto: BASKETBALL_PREFERRED,
+    tenis: keysBySport.tenis.filter((key) => key.startsWith('tennis_atp')).concat(
+      keysBySport.tenis.filter((key) => key.startsWith('tennis_wta')),
+    ),
+  }
 
-  const soccer = [...southAmerica, ...otherSoccer].slice(0, MAX_SOCCER_LEAGUES)
-  return [
-    ...soccer.map((key) => ({ sport: 'futbol' as const, key })),
-    ...basketball.map((key) => ({ sport: 'baloncesto' as const, key })),
-    ...tennis.map((key) => ({ sport: 'tenis' as const, key })),
-  ]
+  return SPORT_ORDER.flatMap((sport) => {
+    const ranked = rankLeagues(keysBySport[sport], preferred[sport], counts)
+    const withEvents = unknownAll
+      ? ranked.filter((key) => preferred[sport].includes(key))
+      : ranked.filter((key) => (counts.get(key) ?? 0) > 0)
+    return withEvents.slice(0, MAX_LEAGUES[sport]).map((key) => ({ sport, key }))
+  })
 }
 
 function formatPoint(point: number): string {
@@ -706,12 +741,16 @@ async function fetchOddsApiSnapshot(config: ApiConfig): Promise<SportsDataSnapsh
   }
 
   const now = Date.now()
+  let soccerIndex = 0
   const results = await Promise.allSettled(
     leagues.map((league) =>
       requestJson(
         oddsUrl(config, `/sports/${league.key}/odds`, {
           regions: 'eu',
-          markets: ODDS_MARKETS[league.sport],
+          markets:
+            league.sport === 'futbol' && soccerIndex++ >= SOCCER_TOTALS_LEAGUES
+              ? 'h2h'
+              : ODDS_MARKETS[league.sport],
           oddsFormat: 'decimal',
           dateFormat: 'iso',
           commenceTimeFrom: apiTime(selectionWindow(now).from),
@@ -728,6 +767,8 @@ async function fetchOddsApiSnapshot(config: ApiConfig): Promise<SportsDataSnapsh
 
   results.forEach((result, index) => {
     if (result.status === 'rejected') {
+      // Competición sin datos (404/422): se ignora sin avisar.
+      if (isIgnorableLeagueError(result.reason)) return
       failedLeagues += 1
       firstError ??= describeError(result.reason)
       return

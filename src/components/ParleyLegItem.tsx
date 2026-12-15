@@ -188,7 +188,7 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
                   title="Fecha y hora del partido (hora de Colombia)"
                 >
                   <CalendarIcon className="h-3 w-3 text-slate-400" />
-                  {formatRelativeKickoff(leg.inicio)}
+                  {formatRelativeKickoff(leg.inicio)} COT
                 </time>
                 <MatchStatusLine leg={leg} state={matchState} />
               </>
