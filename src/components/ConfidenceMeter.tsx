@@ -11,7 +11,7 @@ export function ConfidenceMeter({ confidence }: ConfidenceMeterProps) {
   return (
     <div className="min-w-0">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="text-[10px] font-semibold tracking-[0.14em] text-muted uppercase">
+        <span className="text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">
           Confianza
         </span>
         <span className={`text-[11px] font-semibold ${meta.textClass}`}>

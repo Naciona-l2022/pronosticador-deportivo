@@ -3,6 +3,7 @@ import { formatOdds, formatProbability } from '../utils/format'
 import { SPORTS_META } from '../utils/parley'
 import { impliedProbability } from '../utils/parleyCalculator'
 import { ChevronDownIcon, SportIcon } from './icons'
+import { LegCrest } from './TeamCrest'
 
 interface ParleyLegItemProps {
   leg: ParleyLeg
@@ -28,7 +29,7 @@ function consensusLabel(dispersion: number): string {
 function MetricRow({ label, value }: { label: string; value: string }) {
   return (
     <div className="flex items-baseline justify-between gap-2">
-      <span className="text-[10px] leading-snug text-slate-400">{label}</span>
+      <span className="text-[11px] leading-snug text-slate-400">{label}</span>
       <span className="shrink-0 font-mono text-[11px] font-semibold text-white">{value}</span>
     </div>
   )
@@ -42,24 +43,25 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
   return (
     <li className="p-3 transition-colors hover:bg-white/[0.025]">
       <div className="flex gap-2.5">
-        <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border border-line/80 bg-white/[0.04] font-mono text-[10px] text-slate-400">
+        <span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-md border border-line/80 bg-white/[0.04] font-mono text-[11px] text-slate-400">
           {index + 1}
         </span>
 
         <div className="min-w-0 flex-1">
-          <div className="flex items-baseline justify-between gap-2">
+          <div className="flex items-center justify-between gap-2">
             <p
-              className="truncate text-[12.5px] font-semibold text-slate-100"
+              className="flex min-w-0 items-center gap-2 text-[13px] font-semibold text-slate-100"
               title={leg.event}
             >
-              {leg.event}
+              <LegCrest leg={leg} size="sm" />
+              <span className="truncate">{leg.event}</span>
             </p>
             <span className="shrink-0 font-mono text-[12px] font-semibold text-white">
               {formatOdds(leg.odds)}
             </span>
           </div>
 
-          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[10px]">
+          <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
             <span className="inline-flex items-center gap-1 rounded border border-line/80 bg-white/[0.04] px-1.5 py-0.5 font-medium text-slate-300">
               <SportIcon sport={leg.sport} className={`h-3 w-3 ${sport.iconClass}`} />
               {leg.market}
@@ -69,7 +71,7 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
             </span>
             <span className="truncate text-slate-400">{leg.competition}</span>
             <span
-              className={`rounded border px-1.5 py-0.5 text-[9px] font-semibold whitespace-nowrap ${
+              className={`rounded border px-1.5 py-0.5 text-[10.5px] font-semibold whitespace-nowrap ${
                 leg.esDatoReal
                   ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300'
                   : 'border-line/80 bg-white/[0.03] text-slate-400'
@@ -83,13 +85,13 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
           <p className="mt-1 text-[11.5px] leading-snug text-slate-300">{leg.selection}</p>
 
           {leg.note ? (
-            <p className="mt-1.5 hidden border-l border-line pl-2 text-[10.5px] leading-snug text-slate-400 italic sm:block">
+            <p className="mt-1.5 hidden border-l border-line pl-2 text-[11.5px] leading-snug text-slate-400 italic sm:block">
               {leg.note}
             </p>
           ) : null}
 
           <details className="group/research mt-2">
-            <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded text-[10px] font-semibold text-slate-400 transition hover:text-acid focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none">
+            <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded text-[11px] font-semibold text-slate-400 transition hover:text-acid focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none">
               <ChevronDownIcon className="h-3 w-3 transition-transform group-open/research:rotate-180" />
               Ver ficha de investigación
             </summary>
@@ -98,7 +100,7 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
               {/* Métricas calculadas: solo a partir de cuotas reales de la API. */}
               {leg.esDatoReal ? (
                 <div className="space-y-1.5 rounded-lg border border-emerald-400/20 bg-emerald-400/[0.04] p-2.5">
-                  <p className="text-[9px] font-semibold tracking-[0.1em] text-emerald-300 uppercase">
+                  <p className="text-[10.5px] font-semibold tracking-[0.1em] text-emerald-300 uppercase">
                     Calculado de cuotas reales
                   </p>
                   <MetricRow
@@ -123,18 +125,18 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
                         value={`${consensus.dispersion.toFixed(1)}%`}
                       />
                       {consensus.ventajaMejorCuota >= VALUE_THRESHOLD ? (
-                        <p className="text-[9.5px] leading-snug text-emerald-200">
+                        <p className="text-[10.5px] leading-snug text-emerald-200">
                           La mejor casa paga {consensus.ventajaMejorCuota.toFixed(1)}% más
                           que la mediana: compara casas antes de apostar.
                         </p>
                       ) : null}
                     </>
                   ) : (
-                    <p className="text-[9.5px] text-slate-500">
+                    <p className="text-[10.5px] text-slate-500">
                       Sin detalle por casa para esta selección.
                     </p>
                   )}
-                  <p className="border-t border-emerald-400/15 pt-1.5 text-[9px] text-slate-500">
+                  <p className="border-t border-emerald-400/15 pt-1.5 text-[10.5px] text-slate-500">
                     Fuente: {leg.fuenteDato} · cuota usada = mediana entre casas
                   </p>
                 </div>
@@ -143,18 +145,18 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
               {/* Análisis estadístico: solo existe en los datos de respaldo. */}
               {research ? (
                 <div className="space-y-2 rounded-lg border border-line/70 bg-white/[0.025] p-2.5">
-                  <p className="text-[9px] font-semibold tracking-[0.1em] text-slate-400 uppercase">
+                  <p className="text-[10.5px] font-semibold tracking-[0.1em] text-slate-400 uppercase">
                     Análisis estadístico de respaldo
                   </p>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
+                    <span className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
                       Racha reciente
                     </span>
                     <span className="flex items-center gap-1" aria-label={`Racha: ${research.racha.join(' ')}`}>
                       {research.racha.map((result, position) => (
                         <span
                           key={`${result}-${position}`}
-                          className={`grid h-4.5 w-4.5 place-items-center rounded border font-mono text-[9px] font-semibold ${FORM_CLASS[result]}`}
+                          className={`grid h-4.5 w-4.5 place-items-center rounded border font-mono text-[10.5px] font-semibold ${FORM_CLASS[result]}`}
                         >
                           {result}
                         </span>
@@ -163,7 +165,7 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
                   </div>
 
                   <div className="flex items-baseline justify-between gap-2 border-t border-line/60 pt-2">
-                    <span className="text-[10px] leading-snug text-slate-400">
+                    <span className="text-[11px] leading-snug text-slate-400">
                       {research.promedioClave.etiqueta}
                     </span>
                     <span className="shrink-0 font-mono text-[11px] font-semibold text-white">
@@ -171,11 +173,11 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
                     </span>
                   </div>
 
-                  <p className="text-[10px] leading-snug text-slate-400">
+                  <p className="text-[11px] leading-snug text-slate-400">
                     <span className="font-semibold text-slate-300">Contexto:</span>{' '}
                     {research.contexto}
                   </p>
-                  <p className="border-l border-acid/40 pl-2 text-[10px] leading-snug text-slate-300">
+                  <p className="border-l border-acid/40 pl-2 text-[11px] leading-snug text-slate-300">
                     {research.conclusion}
                   </p>
                   {!leg.esDatoReal ? (
@@ -184,12 +186,12 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
                       value={formatProbability(impliedProbability(leg.odds))}
                     />
                   ) : null}
-                  <p className="border-t border-line/60 pt-1.5 text-[9px] text-slate-500">
+                  <p className="border-t border-line/60 pt-1.5 text-[10.5px] text-slate-500">
                     Fuente: {leg.esDatoReal ? 'API deportiva' : 'Simulado / Respaldo'} · datos de demostración
                   </p>
                 </div>
               ) : (
-                <p className="rounded-lg border border-line/60 px-2.5 py-2 text-[9.5px] leading-snug text-slate-500">
+                <p className="rounded-lg border border-line/60 px-2.5 py-2 text-[10.5px] leading-snug text-slate-500">
                   Sin estadísticas de partido: la API solo entrega cuotas, así que
                   no se muestran rachas ni promedios.
                 </p>

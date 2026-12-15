@@ -29,7 +29,7 @@ function SportChip({ sport }: { sport: Sport }) {
 
   return (
     <span
-      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${meta.chipClass}`}
+      className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${meta.chipClass}`}
     >
       <SportIcon sport={sport} className="h-3 w-3" />
       {meta.label}
@@ -73,10 +73,10 @@ export function ParleyCard({
   return (
     <article
       aria-label={`${parley.title}, cuota total ${formatOdds(totalOdds)}, montos en pesos colombianos`}
-      className="group flex h-full flex-col overflow-hidden rounded-2xl border border-line bg-panel/80 shadow-[0_24px_60px_-48px_rgba(0,0,0,0.9)] transition duration-200 hover:border-white/[0.16]"
+      className="group flex h-full flex-col overflow-hidden rounded-xl border border-line bg-panel transition-colors duration-200 hover:border-white/15"
     >
       <div
-        className={`h-[3px] w-full ${RISK_META[risk].barClass} opacity-80`}
+        className={`h-0.5 w-full ${RISK_META[risk].barClass} opacity-60`}
         aria-hidden="true"
       />
 
@@ -87,16 +87,16 @@ export function ParleyCard({
               <SportChip key={sport} sport={sport} />
             ))}
             {parley.generated ? (
-              <span className="inline-flex items-center rounded-md border border-violet-400/30 bg-violet-400/10 px-1.5 py-0.5 text-[10px] font-semibold text-violet-300">
+              <span className="inline-flex items-center rounded-md border border-violet-400/30 bg-violet-400/10 px-1.5 py-0.5 text-[11px] font-semibold text-violet-300">
                 Generado
               </span>
             ) : parley.custom ? (
-              <span className="inline-flex items-center rounded-md border border-acid/30 bg-acid/10 px-1.5 py-0.5 text-[10px] font-semibold text-acid">
+              <span className="inline-flex items-center rounded-md border border-acid/30 bg-acid/10 px-1.5 py-0.5 text-[11px] font-semibold text-acid">
                 Simulador
               </span>
             ) : null}
             <span
-              className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] font-semibold ${source.className}`}
+              className={`inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${source.className}`}
               title={source.title}
             >
               {source.label}
@@ -105,16 +105,16 @@ export function ParleyCard({
           <RiskBadge level={risk} />
         </div>
 
-        <h3 className="mt-3 font-display text-[17px] leading-snug font-semibold text-white">
+        <h3 className="mt-3 text-[16px] leading-snug font-semibold text-white">
           {parley.title}
         </h3>
 
         <div className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] items-end gap-4 border-y border-line/70 py-4">
           <div>
-            <p className="text-[10px] font-semibold tracking-[0.14em] text-muted uppercase">
+            <p className="text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">
               Cuota total
             </p>
-            <p className="mt-1 font-display text-[34px] leading-none font-bold tracking-tight text-white">
+            <p className="mt-1 text-[30px] leading-none font-semibold tracking-tight text-white tabular-nums">
               {totalOdds.toFixed(2)}
               <span className="text-acid">x</span>
             </p>
@@ -124,7 +124,7 @@ export function ParleyCard({
 
         <div className="mt-3 grid grid-cols-2 gap-2">
           <div className="rounded-lg border border-line/70 bg-white/[0.025] px-2.5 py-2">
-            <p className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
+            <p className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
               Origen de las patas
             </p>
             <p className="mt-0.5 font-mono text-[11.5px] font-semibold">
@@ -137,7 +137,7 @@ export function ParleyCard({
             className="rounded-lg border border-line/70 bg-white/[0.025] px-2.5 py-2"
             title="Producto de 1 / cuota de cada pata (= 1 / cuota total)"
           >
-            <p className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
+            <p className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
               Prob. implícita combinada
             </p>
             <p className="mt-0.5 font-mono text-[11.5px] font-semibold text-white">
@@ -148,7 +148,7 @@ export function ParleyCard({
 
         <div className="mt-3 grid grid-cols-3 overflow-hidden rounded-xl border border-line/80 bg-base/40">
           <div className="px-2.5 py-2.5">
-            <p className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
+            <p className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
               Inversión
             </p>
             <p className="mt-0.5 font-mono text-[12px] font-semibold text-slate-300">
@@ -156,7 +156,7 @@ export function ParleyCard({
             </p>
           </div>
           <div className="border-x border-line/70 px-2.5 py-2.5">
-            <p className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
+            <p className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
               Retorno
             </p>
             <p className="mt-0.5 font-mono text-[12px] font-semibold text-white">
@@ -164,7 +164,7 @@ export function ParleyCard({
             </p>
           </div>
           <div className="px-2.5 py-2.5">
-            <p className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
+            <p className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
               Ganancia
             </p>
             <p className="mt-0.5 font-mono text-[12px] font-semibold text-acid">
@@ -172,7 +172,7 @@ export function ParleyCard({
             </p>
           </div>
         </div>
-        <p className="mt-1 text-right text-[9px] text-slate-400">
+        <p className="mt-1 text-right text-[10.5px] text-slate-400">
           Montos en pesos colombianos (COP), sin decimales
         </p>
 
@@ -185,7 +185,7 @@ export function ParleyCard({
         </div>
 
         <div className="mt-4">
-          <p className="flex items-center gap-1.5 text-[10px] font-semibold tracking-[0.14em] text-muted uppercase">
+          <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">
             <SparklesIcon className="h-3.5 w-3.5 text-acid/80" />
             Análisis
           </p>
@@ -195,10 +195,10 @@ export function ParleyCard({
         </div>
 
         <div className="mt-4 rounded-xl border border-line/60 bg-white/[0.025] p-3">
-          <p className="flex items-center gap-1.5 text-[10px] font-semibold tracking-[0.14em] text-muted uppercase">
+          <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">
             <SearchIcon className="h-3.5 w-3.5 text-acid/80" />
             Investigación
-            <span className="ml-auto font-mono text-[9.5px] font-medium tracking-normal text-slate-400 normal-case">
+            <span className="ml-auto font-mono text-[10.5px] font-medium tracking-normal text-slate-400 normal-case">
               {parley.research.length} hallazgos
             </span>
           </p>
@@ -217,10 +217,10 @@ export function ParleyCard({
 
         <div className="mt-4">
           <div className="flex items-center justify-between">
-            <p className="text-[10px] font-semibold tracking-[0.14em] text-muted uppercase">
+            <p className="text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">
               Selecciones
             </p>
-            <p className="font-mono text-[10px] text-slate-400">
+            <p className="font-mono text-[11px] text-slate-400">
               {parley.legs.length} patas · {formatOdds(totalOdds)}
             </p>
           </div>

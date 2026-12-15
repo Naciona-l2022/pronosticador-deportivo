@@ -16,7 +16,7 @@ const REAL_SOURCE: DataSourceLabel = 'API deportiva'
 const REQUEST_TIMEOUT_MS = 8000
 
 /** Caché de la sesión: evita gastar peticiones de la API en cada recarga. */
-const CACHE_STORAGE_KEY = 'pronosticador-pro:sports-data:v3'
+const CACHE_STORAGE_KEY = 'pronosticador-pro:sports-data:v4'
 const CACHE_TTL_MS = 30 * 60 * 1000
 /** Tras un fallo de la API se reintenta pronto, pero no en cada clic. */
 const FALLBACK_RETRY_MS = 60 * 1000
@@ -87,7 +87,7 @@ interface ApiConfig {
 }
 
 interface CachedEntry {
-  version: 3
+  version: 4
   source: string
   savedAt: number
   snapshot: SportsDataSnapshot
@@ -107,6 +107,18 @@ function asText(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const trimmed = value.trim()
   return trimmed.length > 0 ? trimmed : null
+}
+
+/** Solo se aceptan URLs http(s) para imágenes externas. */
+function asHttpUrl(value: unknown): string | null {
+  const text = asText(value)
+  if (!text) return null
+  try {
+    const url = new URL(text)
+    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : null
+  } catch {
+    return null
+  }
 }
 
 function asNumber(value: unknown): number | null {
@@ -455,6 +467,7 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
         favorite.prices.length === 1 ? 'casa' : 'casas'
       } · ${kickoff}`,
       investigacion: null,
+      inicio: new Date(start).toISOString(),
       consenso: buildConsensus(favorite.prices, h2hMedians),
       esDatoReal: true,
       fuenteDato: REAL_SOURCE,
@@ -496,6 +509,7 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
           odds,
           note: `Cuota mediana de ${books} ${books === 1 ? 'casa' : 'casas'} · ${kickoff}`,
           investigacion: null,
+          inicio: new Date(start).toISOString(),
           consenso: buildConsensus(prices, [median(entry.over), median(entry.under)]),
           esDatoReal: true,
           fuenteDato: REAL_SOURCE,
@@ -753,6 +767,10 @@ function parseSelection(raw: unknown, usedIds: Set<string>): ParleyLeg | null {
   const investigacion = parseResearch(raw)
   if (!investigacion) return null
 
+  const startText = asText(raw.inicio ?? raw.commence_time ?? raw.startTime)
+  const startMs = startText ? Date.parse(startText) : Number.NaN
+  const homeCrest = asHttpUrl(raw.escudoLocal ?? raw.homeLogo)
+  const awayCrest = asHttpUrl(raw.escudoVisitante ?? raw.awayLogo)
   const line = asText(raw.line ?? raw.linea) ?? 'ML'
   const note = asText(raw.note ?? raw.nota) ?? undefined
   const baseId =
@@ -778,6 +796,10 @@ function parseSelection(raw: unknown, usedIds: Set<string>): ParleyLeg | null {
     odds: roundOdds(oddsRaw),
     note,
     investigacion,
+    ...(Number.isFinite(startMs) ? { inicio: new Date(startMs).toISOString() } : {}),
+    ...(homeCrest || awayCrest
+      ? { escudos: { local: homeCrest ?? undefined, visitante: awayCrest ?? undefined } }
+      : {}),
     esDatoReal: true,
     fuenteDato: REAL_SOURCE,
   }
@@ -855,7 +877,7 @@ function readSessionCache(source: string): CachedEntry | null {
     const raw = window.sessionStorage.getItem(CACHE_STORAGE_KEY)
     if (!raw) return null
     const parsed: unknown = JSON.parse(raw)
-    if (!isRecord(parsed) || parsed.version !== 3 || parsed.source !== source) return null
+    if (!isRecord(parsed) || parsed.version !== 4 || parsed.source !== source) return null
     const savedAt = asNumber(parsed.savedAt)
     if (savedAt === null || Date.now() - savedAt > CACHE_TTL_MS) return null
     const snapshot = parsed.snapshot
@@ -868,7 +890,7 @@ function readSessionCache(source: string): CachedEntry | null {
 
 function writeSessionCache(source: string, snapshot: SportsDataSnapshot): void {
   try {
-    const entry: CachedEntry = { version: 3, source, savedAt: Date.now(), snapshot }
+    const entry: CachedEntry = { version: 4, source, savedAt: Date.now(), snapshot }
     window.sessionStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(entry))
   } catch {
     // sessionStorage puede estar lleno o bloqueado: se sigue sin caché.

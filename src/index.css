@@ -1,15 +1,16 @@
 @import 'tailwindcss';
 
 @theme {
-  --color-base: #06080c;
-  --color-panel: #0c121b;
-  --color-panel-2: #101826;
-  --color-line: #1e2937;
-  --color-muted: #8a99ab;
-  --color-acid: #d7ff4f;
+  /* Paleta sobria: fondos neutros, bordes sutiles y un único acento. */
+  --color-base: #0b0e13;
+  --color-panel: #12161d;
+  --color-panel-2: #171c24;
+  --color-line: #232a34;
+  --color-muted: #8d97a5;
+  --color-acid: #c5e86c;
 
   --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  --font-display: 'Space Grotesk', 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-display: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
 }
 
 @layer base {
@@ -26,7 +27,8 @@
 
   body {
     background-color: var(--color-base);
-    color: #e8eef6;
+    color: #e6ebf2;
+    font-feature-settings: 'tnum' 1, 'cv11' 1;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;

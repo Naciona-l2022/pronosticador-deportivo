@@ -33,7 +33,7 @@ const OPTIONS: {
 export function ResultControl({ status, onChange, title }: ResultControlProps) {
   return (
     <div>
-      <p className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
+      <p className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
         Resultado
       </p>
       <div
@@ -49,7 +49,7 @@ export function ResultControl({ status, onChange, title }: ResultControlProps) {
               type="button"
               onClick={() => onChange(option.id)}
               aria-pressed={active}
-              className={`flex h-6 items-center justify-center gap-1 rounded-md border text-[9.5px] font-semibold transition focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none ${
+              className={`flex h-6 items-center justify-center gap-1 rounded-md border text-[10.5px] font-semibold transition focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none ${
                 active
                   ? option.activeClass
                   : 'border-transparent bg-transparent text-slate-500 hover:bg-white/[0.04] hover:text-slate-300'

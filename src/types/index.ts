@@ -79,6 +79,10 @@ export interface ParleyLeg {
    * Es null cuando la fuente solo entrega cuotas: nunca se inventan estadísticas.
    */
   investigacion: LegResearch | null
+  /** Hora de inicio real (ISO) entregada por la API. Los datos de respaldo no la tienen. */
+  inicio?: string
+  /** URLs de escudos/insignias si la fuente las entrega. */
+  escudos?: { local?: string; visitante?: string }
   /** Métricas derivadas de las cuotas reales. Solo existe en datos en vivo. */
   consenso?: MarketConsensus | null
   /** Indica si la selección y sus estadísticas vienen de la API deportiva. */

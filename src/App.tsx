@@ -1,11 +1,15 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { DailyGenerator } from './components/DailyGenerator'
 import { DataSourceNotice } from './components/DataSourceNotice'
 import { EmptyState } from './components/EmptyState'
 import { Footer } from './components/Footer'
 import { Header } from './components/Header'
 import { Hero } from './components/Hero'
-import { ParleyBuilder } from './components/ParleyBuilder'
+import { MatchesBoard } from './components/MatchesBoard'
+import {
+  ParleyBuilder,
+  type BuilderTicketRequest,
+} from './components/ParleyBuilder'
 import { PerformanceBar } from './components/PerformanceBar'
 import { RiskSection } from './components/RiskSection'
 import { exampleSelections as fallbackSelections } from './data/builderSelections'
@@ -17,6 +21,7 @@ import {
 import type {
   Parley,
   ParleyFilters,
+  ParleyLeg,
   ParleyResultRecord,
   ParleyResultStatus,
 } from './types'
@@ -117,6 +122,10 @@ function App() {
   const [sportsData, setSportsData] = useState<SportsDataSnapshot | null>(null)
   const [loadingSportsData, setLoadingSportsData] = useState(true)
   const [dataVersion, setDataVersion] = useState(0)
+  const [ticketIds, setTicketIds] = useState<string[]>([])
+  const [ticketRequest, setTicketRequest] = useState<BuilderTicketRequest | null>(null)
+  const ticketIdSet = useMemo(() => new Set(ticketIds), [ticketIds])
+  const handleTicketChange = useCallback((ids: string[]) => setTicketIds(ids), [])
 
   // Carga inicial y recargas manuales de la fuente deportiva.
   useEffect(() => {
@@ -170,6 +179,18 @@ function App() {
     setSportsData(snapshot)
     setLoadingSportsData(false)
     return snapshot.selections
+  }
+
+  function toggleTicketSelection(selection: ParleyLeg) {
+    setTicketRequest((current) => ({
+      selection,
+      action: ticketIdSet.has(selection.id) ? 'remove' : 'add',
+      nonce: (current?.nonce ?? 0) + 1,
+    }))
+  }
+
+  function scrollToBuilder() {
+    document.getElementById('armar-parley')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
   function refreshSportsData() {
@@ -264,12 +285,8 @@ function App() {
     <div className="relative min-h-screen">
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-0 z-0 overflow-hidden"
-      >
-        <div className="absolute -top-44 left-[6%] h-[430px] w-[430px] rounded-full bg-acid/[0.07] blur-[140px]" />
-        <div className="absolute -top-28 right-[2%] h-[360px] w-[360px] rounded-full bg-sky-500/[0.06] blur-[130px]" />
-        <div className="absolute inset-0 bg-[linear-gradient(to_right,rgba(255,255,255,0.035)_1px,transparent_1px),linear-gradient(to_bottom,rgba(255,255,255,0.035)_1px,transparent_1px)] bg-[size:58px_58px] [mask-image:radial-gradient(ellipse_65%_52%_at_50%_0%,black,transparent)]" />
-      </div>
+        className="pointer-events-none fixed inset-x-0 top-0 z-0 h-[420px] bg-gradient-to-b from-white/[0.025] to-transparent"
+      />
 
       <div className="relative z-10 flex min-h-screen flex-col">
         <Header
@@ -298,6 +315,14 @@ function App() {
             onRefresh={refreshSportsData}
           />
 
+          <MatchesBoard
+            selections={availableSelections}
+            sport={filters.sport}
+            ticketIds={ticketIdSet}
+            onToggleSelection={toggleTicketSelection}
+            onOpenBuilder={scrollToBuilder}
+          />
+
           <DailyGenerator
             selections={availableSelections}
             existingParleys={allParleys}
@@ -313,6 +338,8 @@ function App() {
             selections={availableSelections}
             sport={filters.sport}
             onAdd={addCustomParley}
+            ticketRequest={ticketRequest}
+            onTicketChange={handleTicketChange}
           />
 
           <div className="mt-7 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line/60 pb-3">

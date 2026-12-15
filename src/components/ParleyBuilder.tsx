@@ -1,9 +1,10 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import type { Parley, ParleyLeg, SportFilter } from '../types'
 import { formatCurrency, formatOdds, formatSignedCurrency } from '../utils/format'
 import { SPORTS_META, SPORT_ORDER } from '../utils/parley'
 import { calculateParley, calculatePayout, getRiskRangeGap } from '../utils/parleyCalculator'
 import { RiskBadge } from './RiskBadge'
+import { LegCrest } from './TeamCrest'
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -18,6 +19,17 @@ interface ParleyBuilderProps {
   /** Deporte activo en los filtros: limita las selecciones disponibles. */
   sport: SportFilter
   onAdd: (parley: Parley) => void
+  /** Pedido externo (lista de partidos) para agregar o quitar una selección. */
+  ticketRequest?: BuilderTicketRequest | null
+  /** Informa las selecciones que hay en el ticket. */
+  onTicketChange?: (ids: string[]) => void
+}
+
+export interface BuilderTicketRequest {
+  selection: ParleyLeg
+  action: 'add' | 'remove'
+  /** Cambia en cada pedido para poder repetir la misma acción. */
+  nonce: number
 }
 
 interface BuilderLeg extends Omit<ParleyLeg, 'odds'> {
@@ -67,6 +79,8 @@ export function ParleyBuilder({
   selections,
   sport,
   onAdd,
+  ticketRequest = null,
+  onTicketChange,
 }: ParleyBuilderProps) {
   const visibleSelections = useMemo(
     () =>
@@ -82,6 +96,28 @@ export function ParleyBuilder({
   const [title, setTitle] = useState('')
   const [lastAdded, setLastAdded] = useState<string | null>(null)
   const [previousSport, setPreviousSport] = useState(sport)
+  const [handledNonce, setHandledNonce] = useState(ticketRequest?.nonce ?? 0)
+
+  // Pedidos desde "Partidos del día": se aplican una sola vez por nonce.
+  if (ticketRequest && ticketRequest.nonce !== handledNonce) {
+    setHandledNonce(ticketRequest.nonce)
+    const { selection, action } = ticketRequest
+    if (action === 'add') {
+      setLegs((current) =>
+        current.some((leg) => leg.id === selection.id)
+          ? current
+          : [...current, toBuilderLeg(selection)],
+      )
+      setOpen(true)
+      setLastAdded(null)
+    } else {
+      setLegs((current) => current.filter((leg) => leg.id !== selection.id))
+    }
+  }
+
+  useEffect(() => {
+    onTicketChange?.(legs.map((leg) => leg.id))
+  }, [legs, onTicketChange])
 
   // Al cambiar el filtro de deporte se quitan del ticket las patas de otros deportes.
   if (previousSport !== sport) {
@@ -198,7 +234,10 @@ export function ParleyBuilder({
         : `Agregar a la lista · ${formatCurrency(payout.payout)}`
 
   return (
-    <div className="mt-7 overflow-hidden rounded-2xl border border-acid/25 bg-gradient-to-br from-acid/[0.07] via-panel/80 to-panel/80">
+    <div
+      id="armar-parley"
+      className="mt-6 scroll-mt-28 overflow-hidden rounded-xl border border-line bg-panel"
+    >
       <button
         type="button"
         onClick={toggleOpen}
@@ -206,11 +245,11 @@ export function ParleyBuilder({
         aria-controls="parley-builder-panel"
         className="flex w-full items-center gap-3 p-3.5 text-left transition hover:bg-white/[0.03] focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none sm:p-4"
       >
-        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-acid text-black shadow-[0_0_26px_-10px_rgba(216,255,79,0.8)]">
+        <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-white/[0.03] text-slate-300">
           <PlusIcon className="h-4.5 w-4.5" />
         </span>
         <span className="min-w-0">
-          <span className="block font-display text-sm font-semibold text-white">
+          <span className="block text-[15px] font-semibold text-white">
             Armar parley
           </span>
           <span className="mt-0.5 block truncate text-[11px] text-slate-400">
@@ -245,10 +284,10 @@ export function ParleyBuilder({
             {/* Selector de selecciones */}
             <div className="min-w-0">
               <div className="flex items-baseline justify-between gap-2">
-                <p className="text-[10px] font-semibold tracking-[0.14em] text-muted uppercase">
+                <p className="text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">
                   Selecciones disponibles
                 </p>
-                <p className="text-[10.5px] text-slate-400">
+                <p className="text-[11.5px] text-slate-400">
                   {selectedIds.size} en el ticket
                 </p>
               </div>
@@ -256,7 +295,7 @@ export function ParleyBuilder({
               <div className="no-scrollbar mt-2 max-h-[430px] space-y-3 overflow-y-auto pr-0.5">
                 {groups.map(({ sport, selections }) => (
                   <div key={sport}>
-                    <p className="flex items-center gap-1.5 text-[10.5px] font-semibold text-slate-300">
+                    <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-300">
                       <SportIcon
                         sport={sport}
                         className={`h-3.5 w-3.5 ${SPORTS_META[sport].iconClass}`}
@@ -280,19 +319,22 @@ export function ParleyBuilder({
                                 : 'border-line/80 bg-base/40 hover:border-white/20 hover:bg-white/[0.04]'
                             }`}
                           >
+                            <span className="mt-0.5 shrink-0">
+                              <LegCrest leg={selection} size="sm" />
+                            </span>
                             <span className="min-w-0 flex-1">
                               <span className="block truncate text-[11.5px] font-semibold text-slate-100">
                                 {selection.selection}
                               </span>
-                              <span className="mt-0.5 block truncate text-[10px] text-slate-400">
+                              <span className="mt-0.5 block truncate text-[11px] text-slate-400">
                                 {selection.event}
                               </span>
-                              <span className="mt-1 flex items-center gap-1 text-[9.5px] text-slate-400">
+                              <span className="mt-1 flex items-center gap-1 text-[10.5px] text-slate-400">
                                 <span className="truncate">
                                   {selection.market} · {selection.line}
                                 </span>
                                 <span
-                                  className={`ml-auto shrink-0 rounded border px-1 py-px text-[8px] font-semibold whitespace-nowrap ${
+                                  className={`ml-auto shrink-0 rounded border px-1 py-px text-[10px] font-semibold whitespace-nowrap ${
                                     selection.esDatoReal
                                       ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300'
                                       : 'border-line/80 bg-white/[0.03] text-slate-400'
@@ -303,7 +345,7 @@ export function ParleyBuilder({
                               </span>
                             </span>
                             <span className="shrink-0 text-right">
-                              <span className="block font-mono text-[10.5px] font-semibold text-slate-200">
+                              <span className="block font-mono text-[11.5px] font-semibold text-slate-200">
                                 {formatOdds(selection.odds)}
                               </span>
                               <span
@@ -333,14 +375,14 @@ export function ParleyBuilder({
             {/* Ticket y resumen */}
             <div className="min-w-0 rounded-xl border border-line/80 bg-base/45 p-3">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-[10px] font-semibold tracking-[0.14em] text-muted uppercase">
+                <p className="text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">
                   Tu parley
                 </p>
                 {legs.length > 0 ? (
                   <button
                     type="button"
                     onClick={resetBuilder}
-                    className="text-[10.5px] font-medium text-slate-400 transition hover:text-white focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none"
+                    className="text-[11.5px] font-medium text-slate-400 transition hover:text-white focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none"
                   >
                     Limpiar
                   </button>
@@ -355,7 +397,7 @@ export function ParleyBuilder({
                   onChange={(event) => setTitle(event.target.value)}
                   placeholder="Nombre del parley (opcional)"
                   maxLength={70}
-                  className="h-9 w-full rounded-lg border border-line bg-panel/70 px-2.5 text-[12px] text-white outline-none transition placeholder:text-slate-500 focus:border-acid/50 focus:ring-2 focus:ring-acid/20"
+                  className="h-9 w-full rounded-lg border border-line bg-panel px-2.5 text-[12px] text-white outline-none transition placeholder:text-slate-500 focus:border-acid/50 focus:ring-2 focus:ring-acid/20"
                 />
               </label>
 
@@ -364,7 +406,7 @@ export function ParleyBuilder({
                   <p className="text-[11.5px] text-slate-400">
                     Aún no hay selecciones.
                   </p>
-                  <p className="mt-1 text-[10px] text-slate-500">
+                  <p className="mt-1 text-[11px] text-slate-500">
                     Toca una opción de la izquierda para empezar.
                   </p>
                 </div>
@@ -373,20 +415,17 @@ export function ParleyBuilder({
                   {legs.map((leg, index) => (
                     <li
                       key={leg.id}
-                      className="flex items-center gap-2 rounded-lg border border-line/70 bg-panel/60 p-2"
+                      className="flex items-center gap-2 rounded-lg border border-line/70 bg-panel p-2"
                     >
-                      <span className="grid h-5 w-5 shrink-0 place-items-center rounded border border-line/80 bg-white/[0.04] font-mono text-[9.5px] text-slate-400">
+                      <span className="grid h-5 w-5 shrink-0 place-items-center rounded border border-line/80 bg-white/[0.04] font-mono text-[10.5px] text-slate-400">
                         {index + 1}
                       </span>
-                      <SportIcon
-                        sport={leg.sport}
-                        className={`h-3.5 w-3.5 shrink-0 ${SPORTS_META[leg.sport].iconClass}`}
-                      />
+                      <LegCrest leg={leg} size="xs" />
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-[11.5px] font-semibold text-slate-100">
                           {leg.selection}
                         </p>
-                        <p className="truncate text-[9.5px] text-slate-400">
+                        <p className="truncate text-[10.5px] text-slate-400">
                           {leg.event} · {leg.market} {leg.line}
                         </p>
                       </div>
@@ -403,7 +442,7 @@ export function ParleyBuilder({
                           aria-label={`Cuota de ${leg.selection}`}
                           className="w-12 bg-transparent text-right font-mono text-[11px] font-semibold text-white outline-none"
                         />
-                        <span className="font-mono text-[10px] text-slate-400">x</span>
+                        <span className="font-mono text-[11px] text-slate-400">x</span>
                       </label>
                       <button
                         type="button"
@@ -420,27 +459,27 @@ export function ParleyBuilder({
 
               <div className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] items-center gap-3 border-t border-line/70 pt-3">
                 <div>
-                  <p className="text-[9.5px] font-semibold tracking-[0.12em] text-muted uppercase">
+                  <p className="text-[10.5px] font-semibold tracking-[0.06em] text-muted uppercase">
                     Cuota total
                   </p>
-                  <p className="mt-0.5 font-display text-[30px] leading-none font-bold tracking-tight text-white">
+                  <p className="mt-0.5 text-[28px] leading-none font-semibold tracking-tight text-white tabular-nums">
                     {calculation.totalOdds.toFixed(2)}
                     <span className="text-acid">x</span>
                   </p>
                 </div>
                 <div className="justify-self-end text-right">
                   {legs.length === 0 ? (
-                    <span className="inline-flex rounded-full border border-line bg-white/[0.03] px-2.5 py-1 text-[10px] font-semibold text-slate-400">
+                    <span className="inline-flex rounded-full border border-line bg-white/[0.03] px-2.5 py-1 text-[11px] font-semibold text-slate-400">
                       Sin selecciones
                     </span>
                   ) : risk ? (
                     <RiskBadge level={risk} />
                   ) : (
-                    <span className="inline-flex rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[10px] font-semibold text-amber-300">
+                    <span className="inline-flex rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300">
                       Fuera de rango
                     </span>
                   )}
-                  <p className="mt-1 text-[10px] text-slate-400">
+                  <p className="mt-1 text-[11px] text-slate-400">
                     {legs.length} {legs.length === 1 ? 'selección' : 'selecciones'}
                   </p>
                 </div>
@@ -451,11 +490,11 @@ export function ParleyBuilder({
                   className="mt-2 rounded-lg border border-amber-400/25 bg-amber-400/[0.07] p-2.5"
                   role="status"
                 >
-                  <p className="text-[10px] font-semibold text-amber-200">
+                  <p className="text-[11px] font-semibold text-amber-200">
                     Cuota fuera de los rangos oficiales
                   </p>
                   {rangeGap.target === 'moderada' ? (
-                    <p className="mt-1 text-[10px] leading-snug text-amber-100/80">
+                    <p className="mt-1 text-[11px] leading-snug text-amber-100/80">
                       Faltan{' '}
                       <span className="font-mono font-semibold text-amber-200">
                         {formatOdds(rangeGap.missing)}
@@ -464,7 +503,7 @@ export function ParleyBuilder({
                       sube alguna cuota.
                     </p>
                   ) : (
-                    <p className="mt-1 text-[10px] leading-snug text-amber-100/80">
+                    <p className="mt-1 text-[11px] leading-snug text-amber-100/80">
                       Sobran{' '}
                       <span className="font-mono font-semibold text-amber-200">
                         {formatOdds(rangeGap.excess ?? 0)}
@@ -482,7 +521,7 @@ export function ParleyBuilder({
 
               <div className="mt-2 grid grid-cols-3 overflow-hidden rounded-lg border border-line/80 bg-panel/50">
                 <div className="px-2 py-2">
-                  <p className="text-[8.5px] font-semibold tracking-[0.1em] text-muted uppercase">
+                  <p className="text-[10px] font-semibold tracking-[0.1em] text-muted uppercase">
                     Inversión
                   </p>
                   <p className="mt-0.5 font-mono text-[11px] font-semibold text-slate-300">
@@ -490,7 +529,7 @@ export function ParleyBuilder({
                   </p>
                 </div>
                 <div className="border-x border-line/70 px-2 py-2">
-                  <p className="text-[8.5px] font-semibold tracking-[0.1em] text-muted uppercase">
+                  <p className="text-[10px] font-semibold tracking-[0.1em] text-muted uppercase">
                     Retorno
                   </p>
                   <p className="mt-0.5 font-mono text-[11px] font-semibold text-white">
@@ -498,7 +537,7 @@ export function ParleyBuilder({
                   </p>
                 </div>
                 <div className="px-2 py-2">
-                  <p className="text-[8.5px] font-semibold tracking-[0.1em] text-muted uppercase">
+                  <p className="text-[10px] font-semibold tracking-[0.1em] text-muted uppercase">
                     Ganancia
                   </p>
                   <p className="mt-0.5 font-mono text-[11px] font-semibold text-acid">
@@ -506,7 +545,7 @@ export function ParleyBuilder({
                   </p>
                 </div>
               </div>
-              <p className="mt-1 text-right text-[9px] text-slate-400">
+              <p className="mt-1 text-right text-[10.5px] text-slate-400">
                 Montos en pesos colombianos (COP)
               </p>
 
@@ -520,7 +559,7 @@ export function ParleyBuilder({
                 {addLabel}
               </button>
               {legs.length < 2 ? (
-                <p className="mt-1.5 text-center text-[9.5px] text-slate-400">
+                <p className="mt-1.5 text-center text-[10.5px] text-slate-400">
                   Agrega 2 o más selecciones y asegura una cuota total desde 2.00x.
                 </p>
               ) : null}

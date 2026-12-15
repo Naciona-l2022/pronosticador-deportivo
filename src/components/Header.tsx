@@ -21,11 +21,11 @@ const STAKE_PRESETS = [10000, 20000, 50000]
 
 function pillClass(active: boolean): string {
   return [
-    'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors duration-150 outline-none',
-    'focus-visible:ring-2 focus-visible:ring-acid/50',
+    'inline-flex shrink-0 items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12.5px] font-medium transition-colors duration-150 outline-none',
+    'focus-visible:ring-2 focus-visible:ring-acid/40',
     active
-      ? 'border-acid bg-acid text-[#0b0e04] shadow-[0_0_26px_-10px_rgba(216,255,79,0.7)]'
-      : 'border-line bg-panel/70 text-slate-400 hover:border-white/20 hover:text-white',
+      ? 'border-white/15 bg-white/[0.08] text-white'
+      : 'border-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-200',
   ].join(' ')
 }
 
@@ -40,36 +40,35 @@ export function Header({
   const activeStake = Number.parseFloat(stakeInput)
 
   return (
-    <header className="relative z-40 border-b border-line/80 bg-base/80 backdrop-blur-xl lg:sticky lg:top-0">
+    <header className="relative z-40 border-b border-line bg-base/90 backdrop-blur-md lg:sticky lg:top-0">
       <div className="mx-auto w-full max-w-[1400px] px-4 sm:px-6">
         {/* Fila superior: marca + monto base */}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-3 py-3 sm:gap-x-6 sm:py-3.5">
           <div className="flex items-center gap-2.5 sm:gap-3">
-            <div className="grid h-9 w-9 place-items-center rounded-xl bg-acid text-black shadow-[0_0_30px_-8px_rgba(216,255,79,0.75)] sm:h-10 sm:w-10">
-              <LogoIcon className="h-4.5 w-4.5 sm:h-5 sm:w-5" />
+            <div className="grid h-8 w-8 place-items-center rounded-lg bg-acid text-[#0b0e13]">
+              <LogoIcon className="h-4 w-4" />
             </div>
             <div>
-              <p className="font-display text-[15px] leading-none font-bold tracking-tight text-white">
-                Pronosticador <span className="text-acid">Pro</span>
+              <p className="text-[15px] leading-none font-semibold tracking-tight text-white">
+                Pronosticador <span className="text-slate-400">Pro</span>
               </p>
-              <p className="mt-1.5 hidden text-[9.5px] font-medium tracking-[0.18em] text-muted uppercase sm:block">
+              <p className="mt-1.5 hidden text-[10.5px] font-medium tracking-[0.06em] text-muted uppercase sm:block">
                 Fútbol · Baloncesto · Tenis
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2.5">
-            <span className="hidden items-center gap-1.5 rounded-full border border-line bg-panel/60 px-3 py-1.5 text-[11px] font-medium text-slate-400 md:inline-flex">
-              <span className="h-1.5 w-1.5 rounded-full bg-acid" />
+            <span className="hidden items-center gap-1.5 px-1 text-[12px] font-medium text-slate-400 md:inline-flex">
               {resultCount === totalCount
                 ? `${totalCount} parleys`
                 : `${resultCount} de ${totalCount}`}
             </span>
 
-            <div className="flex items-center gap-2 rounded-xl border border-line bg-panel/70 py-1.5 pr-1.5 pl-2.5 sm:pl-3">
+            <div className="flex items-center gap-2 rounded-lg border border-line bg-panel py-1 pr-1 pl-2.5 sm:pl-3">
               <label
                 htmlFor="stake-input"
-                className="sr-only text-[10px] font-semibold tracking-[0.12em] text-muted uppercase sm:not-sr-only sm:inline"
+                className="sr-only text-[11px] font-semibold tracking-[0.06em] text-muted uppercase sm:not-sr-only sm:inline"
               >
                 Monto COP
               </label>
@@ -98,9 +97,9 @@ export function Header({
                     aria-pressed={activeStake === preset}
                     aria-label={`Monto base ${formatCurrency(preset)} COP`}
                     title={formatCurrency(preset)}
-                    className={`h-7 rounded-md px-1.5 text-[10.5px] font-semibold whitespace-nowrap transition-colors ${
+                    className={`h-7 rounded-md px-1.5 text-[11.5px] font-semibold whitespace-nowrap transition-colors ${
                       activeStake === preset
-                        ? 'bg-acid text-black'
+                        ? 'bg-white/10 text-white'
                         : 'text-slate-400 hover:bg-white/5 hover:text-white'
                     }`}
                   >
@@ -132,14 +131,12 @@ export function Header({
                   >
                     {option.id === 'todos' ? (
                       <LayersIcon
-                        className={`h-3.5 w-3.5 ${active ? 'text-black' : 'text-slate-400'}`}
+                        className="h-3.5 w-3.5 text-slate-400"
                       />
                     ) : (
                       <SportIcon
                         sport={option.id}
-                        className={`h-3.5 w-3.5 ${
-                          active ? 'text-black' : SPORTS_META[option.id].iconClass
-                        }`}
+                        className={`h-3.5 w-3.5 ${SPORTS_META[option.id].iconClass}`}
                       />
                     )}
                     {option.label}
@@ -155,7 +152,7 @@ export function Header({
               role="group"
               aria-label="Filtrar por nivel de riesgo"
             >
-              <span className="mr-0.5 shrink-0 text-[10px] font-semibold tracking-[0.12em] text-muted uppercase sm:hidden">
+              <span className="mr-0.5 shrink-0 text-[11px] font-semibold tracking-[0.06em] text-muted uppercase sm:hidden">
                 Riesgo
               </span>
               {RISK_FILTERS.map((option) => {
@@ -194,7 +191,7 @@ export function Header({
               enterKeyHint="search"
               autoComplete="off"
               spellCheck={false}
-              className="h-10 w-full rounded-full border border-line bg-panel/70 pr-9 pl-9 text-sm text-white outline-none transition placeholder:text-slate-400 focus:border-acid/50 focus:ring-2 focus:ring-acid/20 [&::-webkit-search-cancel-button]:hidden"
+              className="h-9 w-full rounded-lg border border-line bg-panel pr-9 pl-9 text-[13px] text-white outline-none transition placeholder:text-slate-500 focus:border-white/25 focus:ring-2 focus:ring-acid/15 [&::-webkit-search-cancel-button]:hidden"
             />
             {filters.query ? (
               <button

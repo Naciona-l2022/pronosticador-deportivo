@@ -12,11 +12,11 @@ export function Footer() {
             <p className="text-xs font-semibold text-slate-200">
               Pronosticador <span className="text-acid">Pro</span>
             </p>
-            <p className="text-[10px] text-slate-400">Fútbol · Baloncesto · Tenis</p>
+            <p className="text-[11px] text-slate-400">Fútbol · Baloncesto · Tenis</p>
           </div>
         </div>
 
-        <p className="max-w-xl text-[10.5px] leading-relaxed text-slate-400 md:text-right">
+        <p className="max-w-xl text-[11.5px] leading-relaxed text-slate-400 md:text-right">
           Las selecciones marcadas «En vivo» usan cuotas de una API deportiva; las
           marcadas «Respaldo» son datos de demostración. Análisis y retornos son
           estimaciones y no constituyen recomendaciones de apuesta. Juego

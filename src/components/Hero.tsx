@@ -5,7 +5,6 @@ import {
   SUPPORTED_MARKETS,
   MARKET_LABELS,
 } from '../utils/parley'
-import { SparklesIcon } from './icons'
 
 interface HeroProps {
   counts: Record<RiskLevel, number>
@@ -23,35 +22,26 @@ export function Hero({
   sourceLabel,
 }: HeroProps) {
   return (
-    <section className="pt-8 sm:pt-11">
-      <div className="grid gap-7 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] lg:items-center lg:gap-10">
+    <section className="pt-8 sm:pt-10">
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)] lg:items-end lg:gap-10">
         <div className="max-w-2xl">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-acid/30 bg-acid/10 px-2.5 py-1 text-[10px] font-bold tracking-[0.14em] text-acid uppercase">
-              <SparklesIcon className="h-3 w-3" />
-              {totalParleys} parleys analizados
+          <p className="text-[12px] font-medium text-slate-400">
+            {totalParleys} parleys analizados
+            <span className="mx-2 text-slate-600" aria-hidden="true">
+              ·
             </span>
-            <span className="text-[11px] text-muted">{sourceLabel}</span>
-          </div>
-
-          <h1 className="mt-4 font-display text-3xl leading-[1.05] font-bold tracking-tight text-white sm:text-4xl lg:text-[42px]">
-            Parleys con criterio,
-            <br className="hidden sm:block" /> riesgo a la vista.
+            {sourceLabel}
+          </p>
+          <h1 className="mt-2 text-[28px] leading-tight font-semibold tracking-tight text-white sm:text-[32px]">
+            Parleys con criterio, riesgo a la vista.
           </h1>
-          <p className="mt-3 max-w-xl text-sm leading-relaxed text-slate-400 sm:text-[15px]">
-            Fútbol, baloncesto y tenis en un solo tablero. Revisa la cuota total, la
-            confianza del análisis y la investigación detrás de cada selección. Ajusta
-            tu monto en pesos colombianos y compara el retorno potencial antes de decidir.
+          <p className="mt-2 max-w-xl text-[14px] leading-relaxed text-slate-400">
+            Fútbol, baloncesto y tenis en un solo tablero: cuota total, confianza del
+            análisis y retorno estimado en pesos colombianos.
           </p>
         </div>
 
-        <div>
-          <div className="mb-2 flex items-center justify-between">
-            <p className="text-[10px] font-semibold tracking-[0.16em] text-muted uppercase">
-              Rangos de riesgo
-            </p>
-            <p className="text-[10px] text-slate-400">Toca para filtrar</p>
-          </div>
+        <div role="group" aria-label="Rangos de riesgo">
           <div className="grid grid-cols-3 gap-2">
             {RISK_ORDER.map((level) => {
               const meta = RISK_META[level]
@@ -64,31 +54,27 @@ export function Hero({
                   onClick={() => onRiskChange(active ? 'todos' : level)}
                   aria-pressed={active}
                   aria-label={`Filtrar por ${meta.label}, rango ${meta.range}`}
-                  className={`group relative overflow-hidden rounded-xl border p-3 text-left transition duration-200 focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none ${
+                  className={`rounded-lg border px-3 py-2.5 text-left transition-colors focus-visible:ring-2 focus-visible:ring-acid/40 focus-visible:outline-none ${
                     active
-                      ? `border-transparent bg-gradient-to-br ${meta.surfaceClass} ring-1 to-transparent ${meta.ringClass}`
-                      : 'border-line bg-panel/60 hover:-translate-y-0.5 hover:border-white/20 hover:bg-panel'
+                      ? 'border-white/20 bg-white/[0.06]'
+                      : 'border-line bg-panel hover:border-white/15'
                   }`}
                 >
-                  <span
-                    className={`absolute inset-x-0 top-0 h-0.5 ${meta.barClass} ${
-                      active ? 'opacity-100' : 'opacity-40'
-                    }`}
-                    aria-hidden="true"
-                  />
-                  <div className="flex items-center gap-1.5">
+                  <span className="flex items-start gap-1.5">
                     <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${meta.dotClass}`}
+                      className={`mt-1 h-2 w-2 shrink-0 rounded-full ${meta.dotClass}`}
                       aria-hidden="true"
                     />
-                    <span className="truncate text-[11px] font-semibold text-white">
+                    <span className="text-[12.5px] leading-snug font-medium text-white">
                       {meta.shortLabel}
                     </span>
-                    <span className="ml-auto font-mono text-[10px] text-muted">
-                      {counts[level]}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 font-mono text-[10px] text-slate-400">{meta.range}</p>
+                  </span>
+                  <span className="mt-1 block font-mono text-[11.5px] text-slate-500">
+                    {meta.range}
+                  </span>
+                  <span className="mt-0.5 block text-[11.5px] text-slate-400">
+                    {counts[level]} {counts[level] === 1 ? 'parley' : 'parleys'}
+                  </span>
                 </button>
               )
             })}
@@ -96,21 +82,18 @@ export function Hero({
         </div>
       </div>
 
-      <div className="mt-7 flex flex-wrap items-center gap-1.5 border-y border-line/60 py-3">
-        <span className="mr-1 text-[10px] font-semibold tracking-[0.16em] text-muted uppercase">
-          Mercados
-        </span>
-        {SUPPORTED_MARKETS.map((market) => (
-          <span
-            key={market}
-            className="rounded-full border border-line/80 bg-white/[0.03] px-2.5 py-1 text-[10.5px] font-medium whitespace-nowrap text-slate-400"
-          >
+      <div className="mt-6 flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-slate-500">
+        <span className="font-medium text-slate-400">Mercados:</span>
+        {SUPPORTED_MARKETS.map((market, index) => (
+          <span key={market} className="whitespace-nowrap">
             {MARKET_LABELS[market]}
+            {index < SUPPORTED_MARKETS.length - 1 ? (
+              <span className="ml-3 text-slate-700" aria-hidden="true">
+                /
+              </span>
+            ) : null}
           </span>
         ))}
-        <span className="ml-auto hidden text-[10.5px] text-slate-400 sm:inline">
-          Cuotas y retornos en COP
-        </span>
       </div>
     </section>
   )

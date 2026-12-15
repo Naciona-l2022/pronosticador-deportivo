@@ -29,12 +29,12 @@ export function RiskSection({
         />
         <h2
           id={headingId}
-          className="font-display text-xl font-semibold tracking-tight text-white"
+          className="text-[18px] font-semibold tracking-tight text-white"
         >
           {meta.label}
         </h2>
         <span
-          className={`rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-semibold ${meta.badgeClass}`}
+          className={`rounded-md border px-2 py-0.5 font-mono text-[11.5px] font-semibold ${meta.badgeClass}`}
         >
           {meta.range}
         </span>

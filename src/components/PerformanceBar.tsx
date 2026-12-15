@@ -45,31 +45,31 @@ export function PerformanceBar({ results }: PerformanceBarProps) {
   return (
     <section
       aria-label="Rendimiento de los parleys registrados"
-      className="mt-7 overflow-hidden rounded-2xl border border-line bg-panel/70"
+      className="mt-7 overflow-hidden rounded-xl border border-line bg-panel"
     >
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-line/60 px-4 py-2.5">
-        <p className="flex items-center gap-1.5 font-display text-[12px] font-semibold text-white">
+        <p className="flex items-center gap-1.5 text-[13px] font-semibold text-white">
           <ChartIcon className="h-3.5 w-3.5 text-acid" />
           Rendimiento registrado
         </p>
-        <p className="text-[10.5px] text-slate-400">
+        <p className="text-[11.5px] text-slate-400">
           {played === 0
             ? 'Marca un parley como Ganado o Perdido para empezar el balance.'
             : 'Calculado con los parleys marcados como Ganado o Perdido.'}
         </p>
-        <span className="ml-auto font-mono text-[10px] text-slate-500">COP</span>
+        <span className="ml-auto font-mono text-[11px] text-slate-500">COP</span>
       </div>
 
       <div className="grid grid-cols-2 divide-x divide-y divide-line/60 sm:grid-cols-4 sm:divide-y-0">
         {stats.map((stat) => (
           <div key={stat.label} className="px-4 py-3">
-            <p className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
+            <p className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
               {stat.label}
             </p>
-            <p className={`mt-0.5 font-display text-[17px] font-bold tracking-tight ${stat.valueClass}`}>
+            <p className={`mt-0.5 text-[18px] font-semibold tracking-tight tabular-nums ${stat.valueClass}`}>
               {stat.value}
             </p>
-            <p className="mt-0.5 truncate text-[9.5px] text-slate-500">{stat.detail}</p>
+            <p className="mt-0.5 truncate text-[10.5px] text-slate-500">{stat.detail}</p>
           </div>
         ))}
       </div>
