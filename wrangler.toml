@@ -1,0 +1,17 @@
+# Despliegue de Pronosticador Pro en Cloudflare Workers (archivos estáticos).
+# El sitio es 100% estático: Vite genera la carpeta `dist` y Cloudflare la sirve.
+#
+#   npm run build          -> genera ./dist
+#   npx wrangler deploy    -> publica ./dist (o usa `npm run deploy`)
+#
+# Las variables VITE_SPORTS_API_KEY y VITE_SPORTS_API_URL se incrustan en el
+# bundle durante `npm run build`. Defínelas en .env.local o en el entorno de
+# build (por ejemplo, Workers Builds), no como variables de ejecución del Worker.
+
+name = "pronosticador-pro"
+compatibility_date = "2026-12-01"
+
+[assets]
+directory = "./dist"
+# Cualquier ruta desconocida devuelve index.html (comportamiento de SPA).
+not_found_handling = "single-page-application"

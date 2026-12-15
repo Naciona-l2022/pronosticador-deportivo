@@ -1,0 +1,62 @@
+import type { Parley, ParleyResultStatus, RiskLevel } from '../types'
+import { RISK_META } from '../utils/parley'
+import { ParleyCard } from './ParleyCard'
+
+interface RiskSectionProps {
+  level: RiskLevel
+  parleys: Parley[]
+  stake: number
+  results: Record<string, ParleyResultStatus>
+  onResultChange: (parley: Parley, status: ParleyResultStatus) => void
+}
+
+export function RiskSection({
+  level,
+  parleys,
+  stake,
+  results,
+  onResultChange,
+}: RiskSectionProps) {
+  const meta = RISK_META[level]
+  const headingId = `risk-${level}`
+
+  return (
+    <section aria-labelledby={headingId} className="mt-9 first:mt-0">
+      <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1.5">
+        <span
+          className={`h-2.5 w-2.5 rounded-full ${meta.dotClass}`}
+          aria-hidden="true"
+        />
+        <h2
+          id={headingId}
+          className="font-display text-xl font-semibold tracking-tight text-white"
+        >
+          {meta.label}
+        </h2>
+        <span
+          className={`rounded-md border px-2 py-0.5 font-mono text-[10.5px] font-semibold ${meta.badgeClass}`}
+        >
+          {meta.range}
+        </span>
+        <p className="hidden max-w-md truncate text-[11px] text-slate-400 xl:block">
+          {meta.description}
+        </p>
+        <p className="ml-auto font-mono text-[11px] text-slate-400">
+          {parleys.length} {parleys.length === 1 ? 'parley' : 'parleys'}
+        </p>
+      </div>
+
+      <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-3">
+        {parleys.map((parley) => (
+          <ParleyCard
+            key={parley.id}
+            parley={parley}
+            stake={stake}
+            resultStatus={results[parley.id] ?? 'pendiente'}
+            onResultChange={(status) => onResultChange(parley, status)}
+          />
+        ))}
+      </div>
+    </section>
+  )
+}

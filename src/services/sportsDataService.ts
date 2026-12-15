@@ -1,0 +1,907 @@
+import { exampleSelections } from '../data/builderSelections'
+import type {
+  DataSourceLabel,
+  FormResult,
+  LegResearch,
+  Market,
+  ParleyLeg,
+  Sport,
+} from '../types'
+import { normalizeText } from '../utils/format'
+import { SPORTS_META, SUPPORTED_MARKETS, SPORT_ORDER } from '../utils/parley'
+
+const FALLBACK_SOURCE: DataSourceLabel = 'Simulado / Respaldo'
+const REAL_SOURCE: DataSourceLabel = 'API deportiva'
+const REQUEST_TIMEOUT_MS = 8000
+
+/** Caché de la sesión: evita gastar peticiones de la API en cada recarga. */
+const CACHE_STORAGE_KEY = 'pronosticador-pro:sports-data:v2'
+const CACHE_TTL_MS = 30 * 60 * 1000
+/** Tras un fallo de la API se reintenta pronto, pero no en cada clic. */
+const FALLBACK_RETRY_MS = 60 * 1000
+
+/* -------------------------------------------------------------------------- */
+/*                         Configuración de The Odds API                      */
+/* -------------------------------------------------------------------------- */
+
+/** Solo se consideran eventos que empiezan en los próximos días. */
+const EVENT_WINDOW_MS = 4 * 24 * 60 * 60 * 1000
+const MAX_EVENTS_PER_LEAGUE = 5
+const MAX_SOCCER_LEAGUES = 2
+const SOCCER_PREFERRED = [
+  'soccer_epl',
+  'soccer_spain_la_liga',
+  'soccer_italy_serie_a',
+  'soccer_germany_bundesliga',
+  'soccer_uefa_champs_league',
+  'soccer_france_ligue_one',
+  'soccer_usa_mls',
+]
+const BASKETBALL_PREFERRED = ['basketball_nba', 'basketball_euroleague']
+/** Línea de goles de referencia para desempatar entre casas. */
+const REFERENCE_GOALS_LINE = 2.5
+
+/** Mercados que The Odds API entrega en su endpoint principal, por deporte. */
+const ODDS_MARKETS: Record<Sport, string> = {
+  futbol: 'h2h,totals',
+  baloncesto: 'h2h',
+  tenis: 'h2h',
+}
+
+const kickoffFormatter = new Intl.DateTimeFormat('es-CO', {
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  timeZone: 'America/Bogota',
+})
+
+/* -------------------------------------------------------------------------- */
+/*                                   Tipos                                    */
+/* -------------------------------------------------------------------------- */
+
+/** Resultado de la capa de datos, con procedencia explícita por selección. */
+export interface SportsDataSnapshot {
+  selections: ParleyLeg[]
+  /** Solo es true si absolutamente todas las selecciones vienen de la API. */
+  esDatoReal: boolean
+  fuenteDato: DataSourceLabel
+  realCount: number
+  fallbackCount: number
+  esMixto: boolean
+  /** Explicación del respaldo, sin exponer claves ni URLs sensibles. */
+  motivo: string | null
+  /** Momento de la consulta original a la API (o del respaldo). */
+  fetchedAt: string
+  /** true si el resultado se sirvió desde la caché de la sesión. */
+  desdeCache: boolean
+  /** Peticiones restantes del plan de la API, si la API lo informa. */
+  peticionesRestantes: number | null
+}
+
+interface ApiConfig {
+  apiKey: string
+  apiUrl: string
+}
+
+interface CachedEntry {
+  version: 2
+  source: string
+  savedAt: number
+  snapshot: SportsDataSnapshot
+}
+
+class SportsApiError extends Error {}
+
+/* -------------------------------------------------------------------------- */
+/*                                Utilidades                                  */
+/* -------------------------------------------------------------------------- */
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function asText(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
+
+function asNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
+}
+
+function readConfig(): ApiConfig {
+  const env = import.meta.env
+  return {
+    apiKey: (env.VITE_SPORTS_API_KEY ?? '').trim(),
+    apiUrl: (env.VITE_SPORTS_API_URL ?? '').trim().replace(/\/+$/, ''),
+  }
+}
+
+/** Hash corto y no reversible para invalidar la caché si cambia la clave. */
+function hashText(value: string): string {
+  let hash = 5381
+  for (let index = 0; index < value.length; index += 1) {
+    hash = ((hash << 5) + hash + value.charCodeAt(index)) | 0
+  }
+  return (hash >>> 0).toString(36)
+}
+
+function cacheSource(config: ApiConfig): string {
+  return `${config.apiUrl}#${hashText(config.apiKey)}`
+}
+
+function isOddsApi(apiUrl: string): boolean {
+  try {
+    return new URL(apiUrl).hostname.endsWith('the-odds-api.com')
+  } catch {
+    return false
+  }
+}
+
+function roundOdds(value: number): number {
+  return Math.round((value + 1e-9) * 100) / 100
+}
+
+function median(values: number[]): number {
+  const sorted = [...values].sort((left, right) => left - right)
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 0
+    ? (sorted[middle - 1] + sorted[middle]) / 2
+    : sorted[middle]
+}
+
+function isValidOdds(value: number): boolean {
+  return Number.isFinite(value) && value >= 1.01 && value <= 1000
+}
+
+function cloneResearch(research: LegResearch | null): LegResearch | null {
+  if (!research) return null
+  return {
+    racha: [...research.racha],
+    promedioClave: { ...research.promedioClave },
+    contexto: research.contexto,
+    conclusion: research.conclusion,
+  }
+}
+
+function joinLabels(labels: string[]): string {
+  if (labels.length <= 1) return labels.join('')
+  return `${labels.slice(0, -1).join(', ')} y ${labels[labels.length - 1]}`
+}
+
+/* -------------------------------------------------------------------------- */
+/*                            Respaldo y snapshots                            */
+/* -------------------------------------------------------------------------- */
+
+/** Datos locales de respaldo: se copian para no compartir referencias mutables. */
+function buildFallbackSelections(): ParleyLeg[] {
+  return exampleSelections.map((selection) => ({
+    ...selection,
+    investigacion: cloneResearch(selection.investigacion),
+    esDatoReal: false,
+    fuenteDato: FALLBACK_SOURCE,
+  }))
+}
+
+function buildSnapshot(
+  selections: ParleyLeg[],
+  realCount: number,
+  motivo: string | null,
+  peticionesRestantes: number | null = null,
+): SportsDataSnapshot {
+  const fallbackCount = selections.length - realCount
+  const esDatoReal = realCount > 0 && fallbackCount === 0
+
+  return {
+    selections,
+    esDatoReal,
+    fuenteDato: esDatoReal ? REAL_SOURCE : FALLBACK_SOURCE,
+    realCount,
+    fallbackCount,
+    esMixto: realCount > 0 && fallbackCount > 0,
+    motivo,
+    fetchedAt: new Date().toISOString(),
+    desdeCache: false,
+    peticionesRestantes,
+  }
+}
+
+function fallbackSnapshot(
+  motivo: string,
+  peticionesRestantes: number | null = null,
+): SportsDataSnapshot {
+  return buildSnapshot(buildFallbackSelections(), 0, motivo, peticionesRestantes)
+}
+
+/**
+ * Completa con respaldo solo los pares deporte + mercado que la API no cubrió.
+ * Así nunca se mezclan cuotas reales y simuladas del mismo mercado y deporte.
+ */
+function mergeWithFallback(realSelections: ParleyLeg[]): {
+  selections: ParleyLeg[]
+  fallbackCount: number
+} {
+  const covered = new Set(
+    realSelections.map((selection) => `${selection.sport}|${selection.market}`),
+  )
+  const fallback = buildFallbackSelections().filter(
+    (selection) => !covered.has(`${selection.sport}|${selection.market}`),
+  )
+  return { selections: [...realSelections, ...fallback], fallbackCount: fallback.length }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                Peticiones                                  */
+/* -------------------------------------------------------------------------- */
+
+function describeError(error: unknown): string {
+  if (error instanceof SportsApiError) return error.message
+  if (error instanceof DOMException && error.name === 'AbortError') {
+    return 'La API no respondió a tiempo'
+  }
+  return 'No fue posible conectar con la API'
+}
+
+function statusMessage(status: number): string {
+  if (status === 401) return 'La API rechazó la clave (401)'
+  if (status === 429) return 'Se agotó la cuota de peticiones de la API (429)'
+  if (status === 422) return 'La API no aceptó la consulta (422)'
+  return `La API respondió ${status}`
+}
+
+async function requestJson(
+  url: URL,
+  headers: Record<string, string> = {},
+): Promise<{ data: unknown; remaining: number | null }> {
+  const controller = new AbortController()
+  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
+
+  try {
+    const response = await fetch(url, {
+      headers: { Accept: 'application/json', ...headers },
+      signal: controller.signal,
+    })
+    const remainingHeader = response.headers.get('x-requests-remaining')
+    const remainingValue =
+      remainingHeader === null ? Number.NaN : Number.parseFloat(remainingHeader)
+    const remaining = Number.isFinite(remainingValue) ? remainingValue : null
+
+    if (!response.ok) throw new SportsApiError(statusMessage(response.status))
+
+    try {
+      return { data: await response.json(), remaining }
+    } catch {
+      throw new SportsApiError('La API no devolvió un JSON válido')
+    }
+  } finally {
+    window.clearTimeout(timeout)
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                           Adaptador The Odds API                           */
+/* -------------------------------------------------------------------------- */
+
+interface OddsSport {
+  key: string
+  group: string
+}
+
+interface LeagueRequest {
+  sport: Sport
+  key: string
+}
+
+function oddsUrl(config: ApiConfig, path: string, params: Record<string, string> = {}): URL {
+  const url = new URL(`${config.apiUrl}${path}`)
+  url.searchParams.set('apiKey', config.apiKey)
+  for (const [name, value] of Object.entries(params)) {
+    url.searchParams.set(name, value)
+  }
+  return url
+}
+
+function parseActiveSports(payload: unknown): OddsSport[] {
+  if (!Array.isArray(payload)) return []
+  return payload.flatMap((item) => {
+    if (!isRecord(item) || item.active !== true || item.has_outrights === true) return []
+    const key = asText(item.key)
+    const group = asText(item.group)
+    return key && group ? [{ key, group }] : []
+  })
+}
+
+/** Elige pocas ligas por deporte para cuidar la cuota de peticiones. */
+function planLeagues(active: OddsSport[]): LeagueRequest[] {
+  const activeKeys = new Set(active.map((sport) => sport.key))
+  const soccer = SOCCER_PREFERRED.filter((key) => activeKeys.has(key)).slice(
+    0,
+    MAX_SOCCER_LEAGUES,
+  )
+  const basketball = BASKETBALL_PREFERRED.filter((key) => activeKeys.has(key)).slice(0, 1)
+  const tennis = active
+    .filter((sport) => sport.group === 'Tennis')
+    .map((sport) => sport.key)
+    .sort((left, right) => {
+      const rank = (key: string) =>
+        key.startsWith('tennis_atp') ? 0 : key.startsWith('tennis_wta') ? 1 : 2
+      return rank(left) - rank(right)
+    })
+    .slice(0, 1)
+
+  return [
+    ...soccer.map((key) => ({ sport: 'futbol' as const, key })),
+    ...basketball.map((key) => ({ sport: 'baloncesto' as const, key })),
+    ...tennis.map((key) => ({ sport: 'tenis' as const, key })),
+  ]
+}
+
+function formatPoint(point: number): string {
+  return Number.isInteger(point) ? point.toFixed(1) : String(point)
+}
+
+/**
+ * Convierte un evento de The Odds API en selecciones con cuota real.
+ * Usa la cuota mediana entre casas. No hay estadísticas: investigacion = null.
+ */
+function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[] {
+  if (!isRecord(raw)) return []
+
+  const eventId = asText(raw.id)
+  const home = asText(raw.home_team)
+  const away = asText(raw.away_team)
+  const competition = asText(raw.sport_title) ?? SPORTS_META[sport].label
+  const commence = asText(raw.commence_time)
+  const start = commence ? Date.parse(commence) : Number.NaN
+  if (!eventId || !home || !away || !Number.isFinite(start)) return []
+  if (start < now || start > now + EVENT_WINDOW_MS) return []
+  if (!Array.isArray(raw.bookmakers)) return []
+
+  const h2h = new Map<string, number[]>()
+  const totals = new Map<number, { over: number[]; under: number[] }>()
+
+  for (const bookmaker of raw.bookmakers) {
+    if (!isRecord(bookmaker) || !Array.isArray(bookmaker.markets)) continue
+    for (const market of bookmaker.markets) {
+      if (!isRecord(market) || !Array.isArray(market.outcomes)) continue
+      const marketKey = asText(market.key)
+      for (const outcome of market.outcomes) {
+        if (!isRecord(outcome)) continue
+        const name = asText(outcome.name)
+        const price = asNumber(outcome.price)
+        if (!name || price === null || !isValidOdds(price)) continue
+
+        if (marketKey === 'h2h') {
+          h2h.set(name, [...(h2h.get(name) ?? []), price])
+        } else if (marketKey === 'totals') {
+          const point = asNumber(outcome.point)
+          if (point === null) continue
+          const entry = totals.get(point) ?? { over: [], under: [] }
+          if (name === 'Over') entry.over.push(price)
+          else if (name === 'Under') entry.under.push(price)
+          totals.set(point, entry)
+        }
+      }
+    }
+  }
+
+  const event = `${home} vs ${away}`
+  const kickoff = kickoffFormatter.format(new Date(start))
+  const selections: ParleyLeg[] = []
+
+  // Gana: el favorito según la cuota mediana entre casas.
+  const sides = [home, away]
+    .map((team) => ({ team, prices: h2h.get(team) ?? [] }))
+    .filter((side) => side.prices.length > 0)
+    .map((side) => ({ ...side, odds: roundOdds(median(side.prices)) }))
+    .sort((left, right) => left.odds - right.odds)
+  const favorite = sides[0]
+  if (favorite && isValidOdds(favorite.odds)) {
+    selections.push({
+      id: `odds-${eventId}-gana`,
+      sport,
+      competition,
+      event,
+      market: 'Gana',
+      line: 'ML',
+      selection: favorite.team,
+      odds: favorite.odds,
+      note: `Cuota mediana de ${favorite.prices.length} ${
+        favorite.prices.length === 1 ? 'casa' : 'casas'
+      } · ${kickoff}`,
+      investigacion: null,
+      esDatoReal: true,
+      fuenteDato: REAL_SOURCE,
+    })
+  }
+
+  // Goles: la línea con más casas y el lado con la cuota más baja.
+  if (sport === 'futbol') {
+    const lines = [...totals.entries()]
+      .filter(([, entry]) => entry.over.length > 0 && entry.under.length > 0)
+      .sort(([leftPoint, left], [rightPoint, right]) => {
+        const depth =
+          Math.min(right.over.length, right.under.length) -
+          Math.min(left.over.length, left.under.length)
+        if (depth !== 0) return depth
+        return (
+          Math.abs(leftPoint - REFERENCE_GOALS_LINE) -
+          Math.abs(rightPoint - REFERENCE_GOALS_LINE)
+        )
+      })
+    const best = lines[0]
+    if (best) {
+      const [point, entry] = best
+      const over = roundOdds(median(entry.over))
+      const under = roundOdds(median(entry.under))
+      const pickOver = over <= under
+      const odds = pickOver ? over : under
+      const books = pickOver ? entry.over.length : entry.under.length
+      if (isValidOdds(odds)) {
+        selections.push({
+          id: `odds-${eventId}-goles`,
+          sport,
+          competition,
+          event,
+          market: 'Goles',
+          line: `${pickOver ? 'Más' : 'Menos'} de ${formatPoint(point)}`,
+          selection: 'Total del partido',
+          odds,
+          note: `Cuota mediana de ${books} ${books === 1 ? 'casa' : 'casas'} · ${kickoff}`,
+          investigacion: null,
+          esDatoReal: true,
+          fuenteDato: REAL_SOURCE,
+        })
+      }
+    }
+  }
+
+  return selections
+}
+
+function leagueToSelections(sport: Sport, payload: unknown, now: number): ParleyLeg[] {
+  if (!Array.isArray(payload)) return []
+  const events = payload
+    .filter(isRecord)
+    .sort(
+      (left, right) =>
+        Date.parse(String(left.commence_time)) - Date.parse(String(right.commence_time)),
+    )
+
+  const selections: ParleyLeg[] = []
+  let eventCount = 0
+  for (const event of events) {
+    if (eventCount >= MAX_EVENTS_PER_LEAGUE) break
+    const legs = eventToSelections(sport, event, now)
+    if (legs.length === 0) continue
+    selections.push(...legs)
+    eventCount += 1
+  }
+  return selections
+}
+
+function buildOddsMotivo(
+  realSelections: ParleyLeg[],
+  failedLeagues: number,
+  firstError: string | null,
+): string {
+  const liveSports = SPORT_ORDER.filter((sport) =>
+    realSelections.some((selection) => selection.sport === sport),
+  )
+  const missingSports = SPORT_ORDER.filter((sport) => !liveSports.includes(sport))
+  const coveredMarkets = new Set(realSelections.map((selection) => selection.market))
+  const missingMarkets = SUPPORTED_MARKETS.filter((market) => !coveredMarkets.has(market))
+
+  const parts = [
+    `Cuotas en vivo de The Odds API para ${joinLabels(
+      liveSports.map((sport) => SPORTS_META[sport].label),
+    )}.`,
+  ]
+  if (missingSports.length > 0) {
+    parts.push(
+      `${joinLabels(missingSports.map((sport) => SPORTS_META[sport].label))}: sin cuotas en este momento, se usa respaldo.`,
+    )
+  }
+  if (failedLeagues > 0) {
+    parts.push(
+      `${failedLeagues} ${failedLeagues === 1 ? 'liga no respondió' : 'ligas no respondieron'}${
+        firstError ? ` (${firstError})` : ''
+      }.`,
+    )
+  }
+  if (missingMarkets.length > 0) {
+    parts.push(`${joinLabels(missingMarkets)}: sin cuotas en la API, se usa respaldo.`)
+  }
+  return parts.join(' ')
+}
+
+async function fetchOddsApiSnapshot(config: ApiConfig): Promise<SportsDataSnapshot> {
+  let remaining: number | null = null
+
+  // El listado de deportes no consume cuota en The Odds API.
+  let leagues: LeagueRequest[]
+  try {
+    const result = await requestJson(oddsUrl(config, '/sports'))
+    remaining = result.remaining
+    leagues = planLeagues(parseActiveSports(result.data))
+  } catch (error) {
+    return fallbackSnapshot(`${describeError(error)}; se usan datos de respaldo.`)
+  }
+
+  if (leagues.length === 0) {
+    return fallbackSnapshot(
+      'La API no tiene ligas activas de Fútbol, Baloncesto o Tenis ahora; se usan datos de respaldo.',
+      remaining,
+    )
+  }
+
+  const now = Date.now()
+  const results = await Promise.allSettled(
+    leagues.map((league) =>
+      requestJson(
+        oddsUrl(config, `/sports/${league.key}/odds`, {
+          regions: 'eu',
+          markets: ODDS_MARKETS[league.sport],
+          oddsFormat: 'decimal',
+          dateFormat: 'iso',
+        }),
+      ),
+    ),
+  )
+
+  const realSelections: ParleyLeg[] = []
+  const usedIds = new Set<string>()
+  let failedLeagues = 0
+  let firstError: string | null = null
+
+  results.forEach((result, index) => {
+    if (result.status === 'rejected') {
+      failedLeagues += 1
+      firstError ??= describeError(result.reason)
+      return
+    }
+    if (result.value.remaining !== null) {
+      remaining =
+        remaining === null ? result.value.remaining : Math.min(remaining, result.value.remaining)
+    }
+    for (const selection of leagueToSelections(leagues[index].sport, result.value.data, now)) {
+      if (usedIds.has(selection.id)) continue
+      usedIds.add(selection.id)
+      realSelections.push(selection)
+    }
+  })
+
+  if (realSelections.length === 0) {
+    return fallbackSnapshot(
+      failedLeagues === leagues.length && firstError
+        ? `${firstError}; se usan datos de respaldo.`
+        : 'La API no tiene cuotas para los próximos días; se usan datos de respaldo.',
+      remaining,
+    )
+  }
+
+  const { selections } = mergeWithFallback(realSelections)
+  return buildSnapshot(
+    selections,
+    realSelections.length,
+    buildOddsMotivo(realSelections, failedLeagues, firstError),
+    remaining,
+  )
+}
+
+/* -------------------------------------------------------------------------- */
+/*                 Adaptador genérico (JSON propio con estadísticas)          */
+/* -------------------------------------------------------------------------- */
+
+const SPORT_ALIASES: Record<string, Sport> = {
+  futbol: 'futbol',
+  soccer: 'futbol',
+  football: 'futbol',
+  baloncesto: 'baloncesto',
+  basketball: 'baloncesto',
+  nba: 'baloncesto',
+  tenis: 'tenis',
+  tennis: 'tenis',
+}
+
+const MARKET_ALIASES: Record<string, Market> = {
+  ...Object.fromEntries(
+    SUPPORTED_MARKETS.map((market) => [normalizeText(market), market]),
+  ),
+  'ambos anotan': 'Ambos Marcan',
+  btts: 'Ambos Marcan',
+  corners: 'Tiros de Esquina',
+  tarjetas: 'Amarillas',
+  'tiros al arco': 'Tiro al Arco de Jugador',
+}
+
+function parseSport(value: unknown): Sport | null {
+  const text = asText(value)
+  if (!text) return null
+  return SPORT_ALIASES[normalizeText(text)] ?? null
+}
+
+function parseMarket(value: unknown): Market | null {
+  const text = asText(value)
+  if (!text) return null
+  return MARKET_ALIASES[normalizeText(text)] ?? null
+}
+
+function parseResearch(value: unknown): LegResearch | null {
+  if (!isRecord(value)) return null
+
+  const source = isRecord(value.investigacion)
+    ? value.investigacion
+    : isRecord(value.stats)
+      ? value.stats
+      : null
+  if (!source) return null
+
+  let racha: string[] = []
+  if (Array.isArray(source.racha)) {
+    racha = source.racha
+      .map((item) => (typeof item === 'string' ? item.trim().toUpperCase() : ''))
+      .filter((item): item is FormResult => ['V', 'E', 'D'].includes(item))
+  } else if (typeof source.racha === 'string') {
+    racha = source.racha
+      .toUpperCase()
+      .replace(/[^VED]/g, '')
+      .split('')
+  }
+
+  // La ficha debe tener los últimos 5 resultados y no se completan huecos.
+  racha = racha.slice(-5)
+  if (racha.length !== 5) return null
+
+  const promedioRaw = isRecord(source.promedioClave)
+    ? source.promedioClave
+    : isRecord(source.promedio)
+      ? source.promedio
+      : null
+  if (!promedioRaw) return null
+
+  const etiqueta = asText(promedioRaw.etiqueta)
+  const valor =
+    typeof promedioRaw.valor === 'number'
+      ? String(promedioRaw.valor)
+      : asText(promedioRaw.valor)
+  const contexto = asText(source.contexto)
+  const conclusion = asText(source.conclusion)
+
+  if (!etiqueta || !valor || !contexto || !conclusion) return null
+
+  return {
+    racha: racha as FormResult[],
+    promedioClave: { etiqueta, valor },
+    contexto,
+    conclusion,
+  }
+}
+
+function slugId(value: string): string {
+  return value
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+}
+
+function parseSelection(raw: unknown, usedIds: Set<string>): ParleyLeg | null {
+  if (!isRecord(raw)) return null
+
+  const sport = parseSport(raw.sport ?? raw.deporte)
+  const market = parseMarket(raw.market ?? raw.mercado)
+  const event = asText(raw.event ?? raw.partido)
+  const competition = asText(raw.competition ?? raw.competicion)
+  const selection = asText(raw.selection ?? raw.seleccion)
+  if (!sport || !market || !event || !competition || !selection) return null
+
+  const oddsRaw =
+    typeof raw.odds === 'number' ? raw.odds : Number.parseFloat(String(raw.odds))
+  if (!isValidOdds(oddsRaw)) return null
+
+  // Este formato promete estadísticas: si faltan, la selección se descarta.
+  const investigacion = parseResearch(raw)
+  if (!investigacion) return null
+
+  const line = asText(raw.line ?? raw.linea) ?? 'ML'
+  const note = asText(raw.note ?? raw.nota) ?? undefined
+  const baseId =
+    asText(raw.id) ??
+    `api-${slugId(event)}-${slugId(market)}-${slugId(selection)}`
+  const baseSlug = slugId(baseId) || 'seleccion'
+  let id = baseSlug
+  let suffix = 2
+  while (usedIds.has(id)) {
+    id = `${baseSlug}-${suffix}`
+    suffix += 1
+  }
+  usedIds.add(id)
+
+  return {
+    id,
+    sport,
+    competition,
+    event,
+    market,
+    line,
+    selection,
+    odds: roundOdds(oddsRaw),
+    note,
+    investigacion,
+    esDatoReal: true,
+    fuenteDato: REAL_SOURCE,
+  }
+}
+
+function extractRawSelections(payload: unknown): unknown[] {
+  if (Array.isArray(payload)) return payload
+  if (!isRecord(payload)) return []
+
+  for (const key of ['selections', 'data', 'items']) {
+    const value = payload[key]
+    if (Array.isArray(value)) return value
+    if (isRecord(value) && Array.isArray(value.selections)) return value.selections
+  }
+
+  return []
+}
+
+async function fetchGenericSnapshot(config: ApiConfig): Promise<SportsDataSnapshot> {
+  let url: URL
+  try {
+    url = new URL(config.apiUrl)
+  } catch {
+    return fallbackSnapshot('La URL de la API no es válida; se usan datos de respaldo.')
+  }
+
+  url.searchParams.set('sports', SPORT_ORDER.join(','))
+  url.searchParams.set('markets', SUPPORTED_MARKETS.join(','))
+  url.searchParams.set('includeStats', 'true')
+
+  let payload: unknown
+  try {
+    payload = (
+      await requestJson(url, {
+        Authorization: `Bearer ${config.apiKey}`,
+        'X-API-Key': config.apiKey,
+      })
+    ).data
+  } catch (error) {
+    return fallbackSnapshot(`${describeError(error)}; se usan datos de respaldo.`)
+  }
+
+  const rawSelections = extractRawSelections(payload)
+  const usedIds = new Set<string>()
+  const realSelections = rawSelections
+    .map((raw) => parseSelection(raw, usedIds))
+    .filter((selection): selection is ParleyLeg => selection !== null)
+
+  if (realSelections.length === 0) {
+    return fallbackSnapshot(
+      'La API no devolvió estadísticas completas; se usan datos de respaldo.',
+    )
+  }
+
+  const { selections, fallbackCount } = mergeWithFallback(realSelections)
+  const rejected = rawSelections.length - realSelections.length
+  const motivo =
+    fallbackCount > 0
+      ? `Se completó la cobertura con ${fallbackCount} selecciones de respaldo${
+          rejected > 0 ? ` y se ignoraron ${rejected} registros sin estadísticas` : ''
+        }.`
+      : rejected > 0
+        ? `Se ignoraron ${rejected} registros de la API sin estadísticas completas.`
+        : null
+
+  return buildSnapshot(selections, realSelections.length, motivo)
+}
+
+/* -------------------------------------------------------------------------- */
+/*                          Caché en sessionStorage                           */
+/* -------------------------------------------------------------------------- */
+
+function readSessionCache(source: string): CachedEntry | null {
+  try {
+    const raw = window.sessionStorage.getItem(CACHE_STORAGE_KEY)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (!isRecord(parsed) || parsed.version !== 2 || parsed.source !== source) return null
+    const savedAt = asNumber(parsed.savedAt)
+    if (savedAt === null || Date.now() - savedAt > CACHE_TTL_MS) return null
+    const snapshot = parsed.snapshot
+    if (!isRecord(snapshot) || !Array.isArray(snapshot.selections)) return null
+    return parsed as unknown as CachedEntry
+  } catch {
+    return null
+  }
+}
+
+function writeSessionCache(source: string, snapshot: SportsDataSnapshot): void {
+  try {
+    const entry: CachedEntry = { version: 2, source, savedAt: Date.now(), snapshot }
+    window.sessionStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(entry))
+  } catch {
+    // sessionStorage puede estar lleno o bloqueado: se sigue sin caché.
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/*                                API pública                                 */
+/* -------------------------------------------------------------------------- */
+
+let memoryCache: { snapshot: SportsDataSnapshot; expiresAt: number } | null = null
+let pendingSnapshot: Promise<SportsDataSnapshot> | null = null
+
+/**
+ * Carga selecciones reales si hay configuración válida.
+ * - Sin `force`, reutiliza la caché de memoria o de sessionStorage (30 min).
+ * - Ante cualquier fallo devuelve datos locales con esDatoReal: false.
+ */
+export function loadSportsData(
+  options: { force?: boolean } = {},
+): Promise<SportsDataSnapshot> {
+  if (pendingSnapshot) return pendingSnapshot
+  if (!options.force && memoryCache && memoryCache.expiresAt > Date.now()) {
+    return Promise.resolve(memoryCache.snapshot)
+  }
+
+  const config = readConfig()
+  if (!config.apiKey || !config.apiUrl) {
+    const snapshot = fallbackSnapshot(
+      !config.apiKey
+        ? 'Sin VITE_SPORTS_API_KEY se usan datos de respaldo.'
+        : 'Sin VITE_SPORTS_API_URL se usan datos de respaldo.',
+    )
+    memoryCache = { snapshot, expiresAt: Number.POSITIVE_INFINITY }
+    return Promise.resolve(snapshot)
+  }
+
+  const source = cacheSource(config)
+  if (!options.force) {
+    const cached = readSessionCache(source)
+    if (cached) {
+      const snapshot: SportsDataSnapshot = { ...cached.snapshot, desdeCache: true }
+      memoryCache = { snapshot, expiresAt: cached.savedAt + CACHE_TTL_MS }
+      return Promise.resolve(snapshot)
+    }
+  }
+
+  const request = isOddsApi(config.apiUrl)
+    ? fetchOddsApiSnapshot(config)
+    : fetchGenericSnapshot(config)
+
+  pendingSnapshot = request
+    .catch(() =>
+      fallbackSnapshot('No fue posible procesar la respuesta; se usan datos de respaldo.'),
+    )
+    .then((snapshot) => {
+      const live = snapshot.realCount > 0
+      memoryCache = {
+        snapshot,
+        expiresAt: Date.now() + (live ? CACHE_TTL_MS : FALLBACK_RETRY_MS),
+      }
+      // Solo se guardan en la sesión las respuestas con cuotas reales.
+      if (live) writeSessionCache(source, snapshot)
+      return snapshot
+    })
+    .finally(() => {
+      pendingSnapshot = null
+    })
+
+  return pendingSnapshot
+}
+
+/** Permite forzar una recarga en pruebas o tras cambiar las variables de entorno. */
+export function clearSportsDataCache(): void {
+  memoryCache = null
+  try {
+    window.sessionStorage.removeItem(CACHE_STORAGE_KEY)
+  } catch {
+    // Sin acceso a sessionStorage no hay nada que limpiar.
+  }
+}

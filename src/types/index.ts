@@ -1,0 +1,103 @@
+export type Sport = 'futbol' | 'baloncesto' | 'tenis'
+
+export type RiskLevel = 'moderada' | 'riesgo' | 'super_riesgo'
+
+export type ParleyResultStatus = 'pendiente' | 'ganado' | 'perdido'
+
+export type Market =
+  | 'Gana'
+  | 'Gana o Empata'
+  | 'Ambos Marcan'
+  | 'Goles'
+  | 'Tiros de Esquina'
+  | 'Amarillas'
+  | 'Tiro al Arco de Jugador'
+
+/** Origen visible de una selección o propuesta. */
+export type DataSourceLabel = 'API deportiva' | 'Simulado / Respaldo'
+
+/** Resultado corto de un encuentro: victoria, empate o derrota. */
+export type FormResult = 'V' | 'E' | 'D'
+
+/** Ficha de investigación estadística de una selección. */
+export interface LegResearch {
+  /** Últimos 5 resultados del equipo o jugador, del más antiguo al más reciente. */
+  racha: FormResult[]
+  /** Promedio o dato clave del mercado elegido. */
+  promedioClave: {
+    etiqueta: string
+    valor: string
+  }
+  /** Condición de local/visitante, descanso, superficie o sede. */
+  contexto: string
+  /** Lectura corta de por qué la selección tiene valor. */
+  conclusion: string
+}
+
+export interface ParleyLeg {
+  /** Identificador único de la selección dentro del parley. */
+  id: string
+  sport: Sport
+  /** Torneo o liga del evento. */
+  competition: string
+  /** Partido o encuentro, con el formato "Local vs Visitante". */
+  event: string
+  market: Market
+  /** Línea o condición del mercado (ML, 1X, Más de 2.5, +9.5...). */
+  line: string
+  /** Equipo, jugador o resultado sobre el que se apuesta. */
+  selection: string
+  /** Cuota individual de la selección. */
+  odds: number
+  /** Nota corta de investigación sobre esta selección. */
+  note?: string
+  /**
+   * Ficha estadística desplegable de la selección.
+   * Es null cuando la fuente solo entrega cuotas: nunca se inventan estadísticas.
+   */
+  investigacion: LegResearch | null
+  /** Indica si la selección y sus estadísticas vienen de la API deportiva. */
+  esDatoReal: boolean
+  /** Etiqueta explícita de la fuente de datos. */
+  fuenteDato: DataSourceLabel
+}
+
+export interface Parley {
+  id: string
+  title: string
+  /** Deportes involucrados. Un parley mixto puede tener más de uno. */
+  sports: Sport[]
+  legs: ParleyLeg[]
+  /** Nivel de confianza del análisis, de 0 a 100. */
+  confidence: number
+  /** Lectura rápida del parley. */
+  analysis: string
+  /** Hallazgos de investigación que sustentan el parley. */
+  research: string[]
+  /** Indica si el ticket fue creado desde el simulador. */
+  custom?: boolean
+  /** Indica si el ticket fue generado automáticamente a partir de selecciones. */
+  generated?: boolean
+}
+
+/** Registro persistido del resultado de un parley. */
+export interface ParleyResultRecord {
+  status: Exclude<ParleyResultStatus, 'pendiente'>
+  /** Monto jugado en COP al momento de registrar el resultado. */
+  stake: number
+  /** Retorno total si se ganó; 0 si se perdió. */
+  payout: number
+  /** Ganancia neta si se ganó; -stake si se perdió. */
+  profit: number
+  /** Fecha ISO del último cambio de estado. */
+  updatedAt: string
+}
+
+export type SportFilter = 'todos' | Sport
+export type RiskFilter = 'todos' | RiskLevel
+
+export interface ParleyFilters {
+  sport: SportFilter
+  risk: RiskFilter
+  query: string
+}
