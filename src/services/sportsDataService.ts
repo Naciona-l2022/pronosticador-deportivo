@@ -10,6 +10,7 @@ import type {
 } from '../types'
 import { normalizeText } from '../utils/format'
 import { SPORTS_META, SUPPORTED_MARKETS, SPORT_ORDER } from '../utils/parley'
+import { addDays, bogotaDateKey, bogotaMidnight } from '../utils/week'
 
 const FALLBACK_SOURCE: DataSourceLabel = 'Simulado / Respaldo'
 const REAL_SOURCE: DataSourceLabel = 'API deportiva'
@@ -25,10 +26,14 @@ const FALLBACK_RETRY_MS = 60 * 1000
 /*                         Configuración de The Odds API                      */
 /* -------------------------------------------------------------------------- */
 
-/** Solo se consideran eventos que empiezan en los próximos días. */
-const EVENT_WINDOW_MS = 4 * 24 * 60 * 60 * 1000
-const MAX_EVENTS_PER_LEAGUE = 5
+/**
+ * Partidos por liga que se convierten en selecciones. No cuesta créditos:
+ * The Odds API cobra por liga y mercado, no por partido.
+ */
+const MAX_EVENTS_PER_LEAGUE = 12
+/** Ligas de fútbol con cuotas por carga (cada una cuesta créditos). */
 const MAX_SOCCER_LEAGUES = 2
+/** Candidatas de fútbol, en orden de preferencia (ligas y copas). */
 const SOCCER_PREFERRED = [
   'soccer_epl',
   'soccer_spain_la_liga',
@@ -36,7 +41,23 @@ const SOCCER_PREFERRED = [
   'soccer_germany_bundesliga',
   'soccer_uefa_champs_league',
   'soccer_france_ligue_one',
+  'soccer_uefa_europa_league',
+  'soccer_spain_copa_del_rey',
+  'soccer_italy_coppa_italia',
+  'soccer_germany_dfb_pokal',
+  'soccer_france_coupe_de_france',
+  'soccer_england_efl_cup',
+  'soccer_fa_cup',
+  'soccer_uefa_europa_conference_league',
+  'soccer_uefa_nations_league',
+  'soccer_portugal_primeira_liga',
+  'soccer_netherlands_eredivisie',
+  'soccer_efl_champ',
   'soccer_usa_mls',
+  'soccer_brazil_campeonato',
+  'soccer_argentina_primera_division',
+  'soccer_mexico_ligamx',
+  'soccer_conmebol_copa_libertadores',
 ]
 const BASKETBALL_PREFERRED = ['basketball_nba', 'basketball_euroleague']
 /** Línea de goles de referencia para desempatar entre casas. */
@@ -296,7 +317,8 @@ function describeError(error: unknown): string {
 
 function statusMessage(status: number): string {
   if (status === 401) return 'La API rechazó la clave (401)'
-  if (status === 429) return 'Se agotó la cuota de peticiones de la API (429)'
+  // 429: demasiadas peticiones seguidas o créditos agotados.
+  if (status === 429) return 'La API limitó las peticiones (429): reintenta en unos segundos'
   if (status === 422) return 'La API no aceptó la consulta (422)'
   return `La API respondió ${status}`
 }
@@ -363,15 +385,77 @@ function parseActiveSports(payload: unknown): OddsSport[] {
   })
 }
 
-/** Elige pocas ligas por deporte para cuidar la cuota de peticiones. */
-function planLeagues(active: OddsSport[]): LeagueRequest[] {
+/**
+ * Ventana de partidos: desde ahora hasta el final de MAÑANA en hora de
+ * Colombia (America/Bogota).
+ */
+function selectionWindow(now: number): { from: number; to: number } {
+  return { from: now, to: bogotaMidnight(addDays(bogotaDateKey(now), 2)) }
+}
+
+/** ISO sin milisegundos, como lo pide The Odds API. */
+function apiTime(time: number): string {
+  return new Date(time).toISOString().replace(/\.\d{3}Z$/, 'Z')
+}
+
+/** Consultas /events simultáneas por deporte (evita el 429 por ráfaga). */
+const EVENTS_BATCH = 2
+
+/** Partidos de una liga en la ventana (/events es gratis). null si falla. */
+async function countEventsInWindow(
+  config: ApiConfig,
+  key: string,
+  window: { from: number; to: number },
+): Promise<number | null> {
+  try {
+    const { data } = await requestJson(
+      oddsUrl(config, `/sports/${key}/events`, {
+        dateFormat: 'iso',
+        commenceTimeFrom: apiTime(window.from),
+        commenceTimeTo: apiTime(window.to),
+      }),
+    )
+    return Array.isArray(data) ? data.length : 0
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Recorre las candidatas en orden de preferencia, de a dos (sin ráfagas que
+ * provoquen 429), y se queda con las primeras que tienen partidos en la
+ * ventana. Si /events falla, la liga se prueba igual con /odds.
+ */
+async function pickWithEvents(
+  config: ApiConfig,
+  candidates: string[],
+  limit: number,
+  window: { from: number; to: number },
+): Promise<string[]> {
+  const picked: string[] = []
+  for (let index = 0; index < candidates.length && picked.length < limit; index += EVENTS_BATCH) {
+    const batch = candidates.slice(index, index + EVENTS_BATCH)
+    const counts = await Promise.all(batch.map((key) => countEventsInWindow(config, key, window)))
+    batch.forEach((key, position) => {
+      const count = counts[position]
+      if (picked.length < limit && (count === null || count > 0)) picked.push(key)
+    })
+  }
+  return picked
+}
+
+/**
+ * Elige pocas ligas por deporte para cuidar los créditos: las que tienen
+ * partidos HOY o MAÑANA (consultado gratis), en orden de preferencia. Así una
+ * copa con jornada entre semana entra aunque las ligas grandes no jueguen.
+ */
+async function planLeagues(
+  config: ApiConfig,
+  active: OddsSport[],
+  window: { from: number; to: number },
+): Promise<LeagueRequest[]> {
   const activeKeys = new Set(active.map((sport) => sport.key))
-  const soccer = SOCCER_PREFERRED.filter((key) => activeKeys.has(key)).slice(
-    0,
-    MAX_SOCCER_LEAGUES,
-  )
-  const basketball = BASKETBALL_PREFERRED.filter((key) => activeKeys.has(key)).slice(0, 1)
-  const tennis = active
+  const tennisCandidates = active
     .filter((sport) => sport.group === 'Tennis')
     .map((sport) => sport.key)
     .sort((left, right) => {
@@ -379,7 +463,12 @@ function planLeagues(active: OddsSport[]): LeagueRequest[] {
         key.startsWith('tennis_atp') ? 0 : key.startsWith('tennis_wta') ? 1 : 2
       return rank(left) - rank(right)
     })
-    .slice(0, 1)
+
+  const [soccer, basketball, tennis] = await Promise.all([
+    pickWithEvents(config, SOCCER_PREFERRED.filter((key) => activeKeys.has(key)), MAX_SOCCER_LEAGUES, window),
+    pickWithEvents(config, BASKETBALL_PREFERRED.filter((key) => activeKeys.has(key)), 1, window),
+    pickWithEvents(config, tennisCandidates, 1, window),
+  ])
 
   return [
     ...soccer.map((key) => ({ sport: 'futbol' as const, key })),
@@ -407,7 +496,9 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
   const commence = asText(raw.commence_time)
   const start = commence ? Date.parse(commence) : Number.NaN
   if (!eventId || !home || !away || !Number.isFinite(start)) return []
-  if (start < now || start > now + EVENT_WINDOW_MS) return []
+  // Solo partidos por jugar de hoy o mañana (hora de Colombia).
+  const window = selectionWindow(now)
+  if (start < window.from || start >= window.to) return []
   if (!Array.isArray(raw.bookmakers)) return []
 
   const h2h = new Map<string, number[]>()
@@ -590,7 +681,7 @@ async function fetchOddsApiSnapshot(config: ApiConfig): Promise<SportsDataSnapsh
   try {
     const result = await requestJson(oddsUrl(config, '/sports'))
     remaining = result.remaining
-    leagues = planLeagues(parseActiveSports(result.data))
+    leagues = await planLeagues(config, parseActiveSports(result.data), selectionWindow(Date.now()))
   } catch (error) {
     return fallbackSnapshot(`${describeError(error)}; se usan datos de respaldo.`)
   }
@@ -611,6 +702,8 @@ async function fetchOddsApiSnapshot(config: ApiConfig): Promise<SportsDataSnapsh
           markets: ODDS_MARKETS[league.sport],
           oddsFormat: 'decimal',
           dateFormat: 'iso',
+          commenceTimeFrom: apiTime(selectionWindow(now).from),
+          commenceTimeTo: apiTime(selectionWindow(now).to),
         }),
       ),
     ),

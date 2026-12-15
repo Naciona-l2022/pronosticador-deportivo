@@ -95,3 +95,19 @@ export function formatLegDateTime(iso: string | null | undefined): string | null
     parts.find((item) => item.type === type)?.value.replace(/\.$/, '') ?? ''
   return `${part('weekday')}, ${part('day')} de ${part('month')} · ${part('hour')}:${part('minute')}`
 }
+
+/**
+ * "Hoy · 13:00", "Mañana · 15:00" u, otro día, "mié, 16 de dic · 15:00"
+ * (hora de Colombia).
+ */
+export function formatRelativeKickoff(iso: string | null | undefined, now = Date.now()): string | null {
+  if (!iso) return null
+  const time = Date.parse(iso)
+  if (Number.isNaN(time)) return null
+  const day = bogotaDateKey(time)
+  const today = bogotaDateKey(now)
+  const clock = formatLocalTime(iso)
+  if (day === today) return `Hoy · ${clock}`
+  if (day === addDays(today, 1)) return `Mañana · ${clock}`
+  return formatLegDateTime(iso)
+}

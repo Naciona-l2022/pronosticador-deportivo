@@ -3,6 +3,8 @@ import type { Parley, ParleyLeg, Sport, SportFilter } from '../types'
 import { formatCurrency, formatOdds, formatSignedCurrency } from '../utils/format'
 import { SPORTS_META, SPORT_ORDER } from '../utils/parley'
 import { calculateParley, calculatePayout, getRiskRangeGap } from '../utils/parleyCalculator'
+import { upcomingWindowSelections, type WindowSelection } from '../utils/selectionWindow'
+import { formatLocalTime, formatRelativeKickoff } from '../utils/week'
 import { RiskBadge } from './RiskBadge'
 import { LegCrest } from './TeamCrest'
 import {
@@ -43,8 +45,6 @@ interface BuilderLeg extends Omit<ParleyLeg, 'odds'> {
   oddsInput: string
 }
 
-const INITIAL_SELECTION_IDS = ['sel-fut-gana', 'sel-ten-alcaraz']
-
 /** Cuota escrita válida (mayor que 1). Las patas manuales empiezan vacías. */
 function isValidOddsInput(input: string): boolean {
   const value = Number.parseFloat(input.replace(',', '.'))
@@ -62,29 +62,24 @@ function toBuilderLeg(selection: ParleyLeg): BuilderLeg {
   return { ...rest, oddsInput: odds > 1 ? odds.toFixed(2) : '' }
 }
 
-function initialBuilderLegs(selections: ParleyLeg[]): BuilderLeg[] {
-  // Con cuotas en vivo se arranca con dos patas reales de partidos distintos.
-  const live: ParleyLeg[] = []
-  for (const selection of selections) {
-    if (!selection.esDatoReal) continue
-    if (live.some((picked) => picked.event === selection.event)) continue
-    live.push(selection)
-    if (live.length === 2) return live.map(toBuilderLeg)
+function initialBuilderLegs(available: WindowSelection[]): BuilderLeg[] {
+  // Se arranca con dos patas reales de partidos distintos que aún no empiezan.
+  // Sin partidos reales en la ventana, el ticket empieza vacío (sin relleno).
+  const picked: ParleyLeg[] = []
+  for (const { selection, started } of available) {
+    if (started || picked.some((leg) => leg.event === selection.event)) continue
+    picked.push(selection)
+    if (picked.length === 2) break
   }
-
-  const preferred = selections.filter((selection) =>
-    INITIAL_SELECTION_IDS.includes(selection.id),
-  )
-  // Con datos de la API los IDs cambian: se usan las dos primeras disponibles.
-  const initial = preferred.length > 0 ? preferred : selections.slice(0, 2)
-  return initial.map(toBuilderLeg)
+  return picked.map(toBuilderLeg)
 }
 
-function groupSelectionsBySport(selections: ParleyLeg[]) {
-  return SPORT_ORDER.map((sport) => ({
+/** Un grupo por deporte visible, aunque esté vacío (para avisarlo). */
+function groupSelectionsBySport(available: WindowSelection[], sports: Sport[]) {
+  return sports.map((sport) => ({
     sport,
-    selections: selections.filter((selection) => selection.sport === sport),
-  })).filter((group) => group.selections.length > 0)
+    selections: available.filter(({ selection }) => selection.sport === sport),
+  }))
 }
 
 export function ParleyBuilder({
@@ -95,12 +90,14 @@ export function ParleyBuilder({
   ticketRequest = null,
   onTicketChange,
 }: ParleyBuilderProps) {
+  // Solo partidos reales de hoy o mañana (hora de Colombia) que no han terminado.
+  const visibleSports = useMemo<Sport[]>(() => (sport === 'todos' ? SPORT_ORDER : [sport]), [sport])
   const visibleSelections = useMemo(
     () =>
-      sport === 'todos'
-        ? selections
-        : selections.filter((selection) => selection.sport === sport),
-    [selections, sport],
+      upcomingWindowSelections(selections).filter(({ selection }) =>
+        visibleSports.includes(selection.sport),
+      ),
+    [selections, visibleSports],
   )
   const [open, setOpen] = useState(false)
   const [legs, setLegs] = useState<BuilderLeg[]>(() =>
@@ -145,8 +142,8 @@ export function ParleyBuilder({
   }
 
   const groups = useMemo(
-    () => groupSelectionsBySport(visibleSelections),
-    [visibleSelections],
+    () => groupSelectionsBySport(visibleSelections, visibleSports),
+    [visibleSelections, visibleSports],
   )
   const selectedIds = useMemo(() => new Set(legs.map((leg) => leg.id)), [legs])
 
@@ -232,9 +229,13 @@ export function ParleyBuilder({
       sports,
       legs: resolvedLegs,
       confidence: risk === 'moderada' ? 78 : risk === 'riesgo' ? 64 : 48,
-      analysis: `Ticket armado en el simulador con ${resolvedLegs.length} selecciones y una cuota total de ${formatOdds(
+      analysis: `Ticket armado con ${resolvedLegs.length} selecciones y una cuota total de ${formatOdds(
         calculation.totalOdds,
-      )}. Revisa cada pata antes de asumir el riesgo: las cuotas son ejemplos editables y no provienen de una casa de apuestas.`,
+      )}. ${
+        resolvedLegs.every((leg) => leg.esDatoReal)
+          ? 'Cuotas reales de la API al momento de armarlo: pueden cambiar en la casa de apuestas.'
+          : 'Incluye cuotas escritas a mano: revisa cada pata antes de asumir el riesgo.'
+      }`,
       research: resolvedLegs
         .map((leg) => leg.note)
         .filter((note): note is string => Boolean(note)),
@@ -315,6 +316,9 @@ export function ParleyBuilder({
                   {selectedIds.size} en el ticket
                 </p>
               </div>
+              <p className="mt-0.5 text-[10.5px] text-slate-500">
+                Partidos reales de hoy y mañana · hora de Colombia · cuotas de la API
+              </p>
 
               <div className="no-scrollbar mt-2 max-h-[430px] space-y-3 overflow-y-auto pr-0.5">
                 {groups.map(({ sport, selections }) => (
@@ -326,9 +330,19 @@ export function ParleyBuilder({
                       />
                       {SPORTS_META[sport].label}
                     </p>
+                    {selections.length === 0 ? (
+                      <p className="mt-1.5 rounded-lg border border-dashed border-line/80 bg-base/30 px-2.5 py-2 text-[11px] leading-snug text-slate-400">
+                        No hay encuentros de {SPORTS_META[sport].label} programados hoy ni
+                        mañana con cuotas reales disponibles. No se muestran partidos de
+                        ejemplo.
+                      </p>
+                    ) : null}
                     <div className="mt-1.5 grid gap-1.5 sm:grid-cols-2">
-                      {selections.map((selection) => {
+                      {selections.map(({ selection, started }) => {
                         const selected = selectedIds.has(selection.id)
+                        const kickoff = started
+                          ? `En juego · desde ${formatLocalTime(selection.inicio as string)}`
+                          : formatRelativeKickoff(selection.inicio)
 
                         return (
                           <button
@@ -336,7 +350,7 @@ export function ParleyBuilder({
                             type="button"
                             onClick={() => addSelection(selection)}
                             disabled={selected}
-                            aria-label={`Agregar ${selection.selection}, ${selection.market} ${selection.line}, cuota ${formatOdds(selection.odds)}`}
+                            aria-label={`Agregar ${selection.selection}, ${selection.market} ${selection.line}, cuota ${formatOdds(selection.odds)}, ${kickoff ?? ''}`}
                             className={`group flex min-w-0 items-start gap-2 rounded-lg border p-2 text-left transition ${
                               selected
                                 ? 'cursor-default border-acid/25 bg-acid/[0.06]'
@@ -353,18 +367,22 @@ export function ParleyBuilder({
                               <span className="mt-0.5 block truncate text-[11px] text-slate-400">
                                 {selection.event}
                               </span>
+                              <span className="mt-0.5 flex min-w-0 items-center gap-1 text-[10.5px]">
+                                <span
+                                  className={`shrink-0 font-semibold whitespace-nowrap ${
+                                    started ? 'text-rose-300' : 'text-slate-200'
+                                  }`}
+                                >
+                                  {kickoff}
+                                </span>
+                                <span className="truncate text-slate-500">· {selection.competition}</span>
+                              </span>
                               <span className="mt-1 flex items-center gap-1 text-[10.5px] text-slate-400">
                                 <span className="truncate">
                                   {selection.market} · {selection.line}
                                 </span>
-                                <span
-                                  className={`ml-auto shrink-0 rounded border px-1 py-px text-[10px] font-semibold whitespace-nowrap ${
-                                    selection.esDatoReal
-                                      ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300'
-                                      : 'border-line/80 bg-white/[0.03] text-slate-400'
-                                  }`}
-                                >
-                                  {selection.esDatoReal ? 'Cuota real' : 'Respaldo'}
+                                <span className="ml-auto shrink-0 rounded border border-emerald-400/25 bg-emerald-400/10 px-1 py-px text-[10px] font-semibold whitespace-nowrap text-emerald-300">
+                                  Cuota real
                                 </span>
                               </span>
                             </span>
