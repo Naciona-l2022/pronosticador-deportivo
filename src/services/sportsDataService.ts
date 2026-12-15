@@ -54,10 +54,19 @@ const SOCCER_PREFERRED = [
   'soccer_netherlands_eredivisie',
   'soccer_efl_champ',
   'soccer_usa_mls',
-  'soccer_brazil_campeonato',
-  'soccer_argentina_primera_division',
   'soccer_mexico_ligamx',
+]
+/**
+ * Sudamérica (claves válidas de /v4/sports). Colombia no existe en The Odds
+ * API: su agenda sale de ESPN en el centro de partidos, sin cuotas.
+ */
+const SOCCER_SOUTH_AMERICA = [
   'soccer_conmebol_copa_libertadores',
+  'soccer_conmebol_copa_sudamericana',
+  'soccer_argentina_primera_division',
+  'soccer_brazil_campeonato',
+  'soccer_brazil_serie_b',
+  'soccer_chile_campeonato',
 ]
 const BASKETBALL_PREFERRED = ['basketball_nba', 'basketball_euroleague']
 /** Línea de goles de referencia para desempatar entre casas. */
@@ -464,12 +473,15 @@ async function planLeagues(
       return rank(left) - rank(right)
     })
 
-  const [soccer, basketball, tennis] = await Promise.all([
+  const [southAmerica, otherSoccer, basketball, tennis] = await Promise.all([
+    // Un cupo de fútbol se reserva para Sudamérica si tiene jornada con cuotas.
+    pickWithEvents(config, SOCCER_SOUTH_AMERICA.filter((key) => activeKeys.has(key)), 1, window),
     pickWithEvents(config, SOCCER_PREFERRED.filter((key) => activeKeys.has(key)), MAX_SOCCER_LEAGUES, window),
     pickWithEvents(config, BASKETBALL_PREFERRED.filter((key) => activeKeys.has(key)), 1, window),
     pickWithEvents(config, tennisCandidates, 1, window),
   ])
 
+  const soccer = [...southAmerica, ...otherSoccer].slice(0, MAX_SOCCER_LEAGUES)
   return [
     ...soccer.map((key) => ({ sport: 'futbol' as const, key })),
     ...basketball.map((key) => ({ sport: 'baloncesto' as const, key })),

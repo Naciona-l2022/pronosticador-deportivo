@@ -44,11 +44,17 @@ const ESPN_PATHS: Record<string, string> = {
   soccer_efl_champ: 'soccer/eng.2',
   soccer_usa_mls: 'soccer/usa.1',
   soccer_brazil_campeonato: 'soccer/bra.1',
+  soccer_brazil_serie_b: 'soccer/bra.2',
   soccer_argentina_primera_division: 'soccer/arg.1',
+  soccer_chile_campeonato: 'soccer/chi.1',
   soccer_mexico_ligamx: 'soccer/mex.1',
   soccer_conmebol_copa_libertadores: 'soccer/conmebol.libertadores',
   soccer_conmebol_copa_sudamericana: 'soccer/conmebol.sudamericana',
   basketball_nba: 'basketball/nba',
+  // Ligas que The Odds API no cubre: solo agenda y marcador de ESPN.
+  'espn:col.1': 'soccer/col.1',
+  'espn:col.copa': 'soccer/col.copa',
+  'espn:arg.copa': 'soccer/arg.copa',
   // Ligas sin clave de The Odds API (modo solo TheSportsDB).
   'tsdb:4328': 'soccer/eng.1',
   'tsdb:4335': 'soccer/esp.1',
@@ -84,6 +90,15 @@ const COMPETITION_KEYS: [RegExp, string][] = [
   [/eredivisie$/i, 'soccer_netherlands_eredivisie'],
   [/^championship$/i, 'soccer_efl_champ'],
   [/^mls$/i, 'soccer_usa_mls'],
+  [/^(brazil série a|brasileirão( série a)?)$/i, 'soccer_brazil_campeonato'],
+  [/^(brazil série b|brasileirão série b)$/i, 'soccer_brazil_serie_b'],
+  [/^(primera división - argentina|liga profesional argentina)$/i, 'soccer_argentina_primera_division'],
+  [/^(primera división - chile|primera división de chile)$/i, 'soccer_chile_campeonato'],
+  [/^copa libertadores$/i, 'soccer_conmebol_copa_libertadores'],
+  [/^copa sudamericana$/i, 'soccer_conmebol_copa_sudamericana'],
+  [/^liga betplay( \(colombia\))?$/i, 'espn:col.1'],
+  [/^copa colombia$/i, 'espn:col.copa'],
+  [/^copa argentina$/i, 'espn:arg.copa'],
 ]
 
 export function inferLeagueKey(competition: string): string | null {

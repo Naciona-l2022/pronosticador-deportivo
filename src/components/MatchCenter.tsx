@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   activeMatches,
+  fetchSouthAmericaWindow,
   loadMatchCenter,
   refreshLiveScores,
   sameTeam,
@@ -10,6 +11,8 @@ import {
   type MatchCenterSnapshot,
   type MatchSource,
   type MatchStatus,
+  type RegionLeagueWindow,
+  type SouthAmericaCountry,
 } from '../services/matchCenterService'
 import type { ParleyLeg, Sport, SportFilter } from '../types'
 import { formatOdds } from '../utils/format'
@@ -156,6 +159,94 @@ function chipLabel(leg: ParleyLeg): string {
 }
 
 /* ------------------------------------------------------------------ */
+
+const COUNTRY_ORDER: SouthAmericaCountry[] = ['Colombia', 'Argentina', 'Brasil', 'Chile', 'CONMEBOL']
+
+function windowText(league: RegionLeagueWindow): string {
+  const parts: string[] = []
+  if (league.today > 0) parts.push(`${league.today} hoy`)
+  if (league.tomorrow > 0) parts.push(`${league.tomorrow} mañana`)
+  return parts.join(' · ')
+}
+
+/**
+ * Jornada de Sudamérica hoy y mañana (hora de Colombia), por país. Si una
+ * liga no juega, se dice explícitamente (receso o fuera de fecha) para que no
+ * parezca que un filtro la está ocultando.
+ */
+function SouthAmericaPanel({ leagues }: { leagues: RegionLeagueWindow[] | null }) {
+  if (!leagues) {
+    return (
+      <p className="mx-3 mt-2.5 rounded-lg border border-line/70 bg-base/40 px-3 py-2 text-[11px] text-slate-400 sm:mx-4">
+        Revisando la jornada de Sudamérica para hoy y mañana…
+      </p>
+    )
+  }
+  const byCountry = COUNTRY_ORDER.map((country) => ({
+    country,
+    leagues: leagues.filter((league) => league.country === country),
+  })).filter((group) => group.leagues.length > 0)
+  const withoutFeed = leagues.every((league) => !league.ok)
+  const anyOdds = leagues.some((league) => league.oddsActive)
+
+  return (
+    <section
+      aria-label="Jornada de Sudamérica hoy y mañana"
+      className="mx-3 mt-2.5 rounded-lg border border-line/70 bg-base/40 px-3 py-2.5 sm:mx-4"
+    >
+      <p className="text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">
+        Sudamérica · hoy y mañana
+      </p>
+      {withoutFeed ? (
+        <p className="mt-1 text-[11px] text-amber-200">
+          ESPN no respondió: no se puede confirmar si hay partidos. Prueba con «Actualizar
+          marcadores».
+        </p>
+      ) : (
+        <ul className="mt-1.5 space-y-1">
+          {byCountry.map(({ country, leagues: countryLeagues }) => {
+            const playing = countryLeagues.filter((league) => league.today + league.tomorrow > 0)
+            return (
+              <li key={country} className="flex gap-2 text-[11px] leading-snug">
+                <span className="w-[4.8rem] shrink-0 font-semibold text-slate-200">{country}</span>
+                {playing.length === 0 ? (
+                  <span className="text-slate-400">
+                    Sin partidos programados hoy ni mañana (receso o fuera de fecha).
+                  </span>
+                ) : (
+                  <span className="min-w-0 text-slate-300">
+                    {playing.map((league, index) => (
+                      <span key={league.key}>
+                        {index > 0 ? ' · ' : null}
+                        <span className="font-semibold text-slate-100">{league.name}</span>:{' '}
+                        {windowText(league)}
+                        {league.next ? (
+                          <span className="text-slate-400">
+                            {' '}
+                            (próximo: {league.next.home} vs {league.next.away},{' '}
+                            {bogotaDateKey(league.next.start) === bogotaDateKey(Date.now()) ? 'hoy' : 'mañana'}{' '}
+                            {formatLocalTime(league.next.start)})
+                          </span>
+                        ) : null}
+                      </span>
+                    ))}
+                  </span>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      <p className="mt-1.5 text-[10.5px] leading-snug text-slate-500">
+        Agenda y marcador de ESPN.{' '}
+        {anyOdds
+          ? 'Solo las ligas con temporada activa en The Odds API tienen cuotas reales.'
+          : 'Ahora ninguna liga sudamericana tiene cuotas reales en The Odds API (Colombia no tiene cobertura; Argentina, Brasil y CONMEBOL están en receso).'}{' '}
+        Puedes sumar un partido con «+ Parley» escribiendo tú la cuota.
+      </p>
+    </section>
+  )
+}
 
 function StatusCell({ match }: { match: CenterMatch }) {
   if (match.status === 'live') {
@@ -446,6 +537,7 @@ export function MatchCenter({
   const [pollTick, setPollTick] = useState(0)
   const [pendingSwap, setPendingSwap] = useState<ParleyLeg | null>(null)
   const [visibleRows, setVisibleRows] = useState(ROWS_PER_PAGE)
+  const [southAmerica, setSouthAmerica] = useState<{ signature: string; leagues: RegionLeagueWindow[] } | null>(null)
 
   const category: Sport = sport === 'todos' ? chosenSport : sport
   const [previousCategory, setPreviousCategory] = useState(category)
@@ -519,6 +611,32 @@ export function MatchCenter({
   const ticketSports = useMemo(() => new Set(ticketLegs.map((leg) => leg.sport)), [ticketLegs])
 
   const leagues = useMemo(() => current?.leagues ?? [], [current])
+
+  // Jornada de Sudamérica (hoy y mañana) para el aviso de transparencia.
+  const southAmericaLeagues = useMemo(
+    () => leagues.filter((league) => league.group === 'Sudamérica'),
+    [leagues],
+  )
+  const southAmericaSignature = `${reload.nonce}|${southAmericaLeagues.map((league) => `${league.key}:${league.oddsKey ?? '-'}`).join(',')}`
+  useEffect(() => {
+    if (!open || category !== 'futbol' || southAmericaLeagues.length === 0) return
+    let active = true
+    void fetchSouthAmericaWindow(southAmericaLeagues).then((result) => {
+      if (active) setSouthAmerica({ signature: southAmericaSignature, leagues: result })
+    })
+    return () => {
+      active = false
+    }
+    // La firma resume las ligas: evita repetir la consulta en cada render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, category, southAmericaSignature])
+  const southAmericaWindow =
+    southAmerica && southAmerica.signature === southAmericaSignature ? southAmerica.leagues : null
+  const selectedLeague = leagues.find((league) => league.key === leagueKey) ?? null
+  const showSouthAmerica =
+    category === 'futbol' &&
+    southAmericaLeagues.length > 0 &&
+    (leagueKey === 'all' || selectedLeague?.group === 'Sudamérica')
   const leagueGroups = useMemo(() => {
     const groups = new Map<string, LeagueOption[]>()
     for (const league of leagues) groups.set(league.group, [...(groups.get(league.group) ?? []), league])
@@ -580,8 +698,14 @@ export function MatchCenter({
       ),
     [selections, category],
   )
+  // El respaldo solo aparece si ningún feed entregó partidos del deporte. Con
+  // una liga elegida que no juega, se dice claramente (no se rellena).
   const showBackup =
-    current !== null && !current.loading && leagueMatches.length === 0 && backupGroups.length > 0
+    current !== null &&
+    !current.loading &&
+    leagueKey === 'all' &&
+    leagueMatches.length === 0 &&
+    backupGroups.length > 0
 
   const days = weekDays(weekStart)
   const sportCount = ticketLegs.length
@@ -848,6 +972,8 @@ export function MatchCenter({
             </div>
           ) : null}
 
+          {showSouthAmerica ? <SouthAmericaPanel leagues={southAmericaWindow} /> : null}
+
           {/* Marcador */}
           <div className="mt-2">
             {!current ? (
@@ -867,7 +993,11 @@ export function MatchCenter({
                   ? 'Buscando partidos…'
                   : tab === 'live'
                     ? 'No hay partidos en directo en este momento.'
-                    : 'No hay partidos para este filtro.'}
+                    : selectedLeague?.group === 'Sudamérica'
+                      ? `${selectedLeague.name} no tiene partidos programados ${
+                          day === 'week' ? 'esta semana' : 'este día'
+                        } en ESPN (receso o fuera de fecha). No es un filtro ocultándolos.`
+                      : 'No hay partidos para este filtro.'}
               </p>
             ) : (
               sections.map(([dayKey, byLeague]) => (

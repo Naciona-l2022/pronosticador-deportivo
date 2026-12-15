@@ -3,6 +3,7 @@ import type { Parley, ParleyLeg, Sport, SportFilter } from '../types'
 import { formatCurrency, formatOdds, formatSignedCurrency } from '../utils/format'
 import { SPORTS_META, SPORT_ORDER } from '../utils/parley'
 import { calculateParley, calculatePayout, getRiskRangeGap } from '../utils/parleyCalculator'
+import { SOUTH_AMERICA_ODDS_KEYS } from '../services/matchCenterService'
 import { upcomingWindowSelections, type WindowSelection } from '../utils/selectionWindow'
 import { formatLocalTime, formatRelativeKickoff } from '../utils/week'
 import { RiskBadge } from './RiskBadge'
@@ -335,6 +336,16 @@ export function ParleyBuilder({
                         No hay encuentros de {SPORTS_META[sport].label} programados hoy ni
                         mañana con cuotas reales disponibles. No se muestran partidos de
                         ejemplo.
+                      </p>
+                    ) : null}
+                    {sport === 'futbol' &&
+                    !selections.some(({ selection }) =>
+                      SOUTH_AMERICA_ODDS_KEYS.has(selection.ligaKey ?? ''),
+                    ) ? (
+                      <p className="mt-1 text-[10.5px] leading-snug text-slate-500">
+                        Sudamérica: sin cuotas reales para hoy o mañana. The Odds API no cubre
+                        Colombia y Argentina, Brasil o la CONMEBOL pueden estar en receso: mira
+                        «Sudamérica · hoy y mañana» en el Centro de partidos.
                       </p>
                     ) : null}
                     <div className="mt-1.5 grid gap-1.5 sm:grid-cols-2">

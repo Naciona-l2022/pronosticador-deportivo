@@ -68,6 +68,7 @@ export type LeagueGroupName =
   | 'Copas europeas'
   | 'Selecciones y torneos'
   | 'Copas nacionales'
+  | 'Sudamérica'
   | 'Otras ligas'
   | 'NBA'
   | 'Baloncesto internacional'
@@ -123,7 +124,13 @@ interface CatalogEntry {
   group: LeagueGroupName
   /** Con "Todas las ligas" se consultan resultados en TheSportsDB. */
   core?: boolean
+  /** Liga solo en ESPN (The Odds API no la ofrece), p. ej. 'espn:col.1'. */
+  espnKey?: string
+  /** País o confederación, para el resumen de Sudamérica. */
+  country?: SouthAmericaCountry
 }
+
+export type SouthAmericaCountry = 'Colombia' | 'Argentina' | 'Brasil' | 'Chile' | 'CONMEBOL'
 
 const SOCCER_CATALOG: CatalogEntry[] = [
   { oddsKey: 'soccer_epl', tsdbId: '4328', name: 'Premier League', group: 'Ligas top europeas', core: true },
@@ -140,8 +147,6 @@ const SOCCER_CATALOG: CatalogEntry[] = [
   { oddsKey: 'soccer_fifa_world_cup_qualifiers_south_america', tsdbId: null, name: 'Eliminatorias CONMEBOL', group: 'Selecciones y torneos' },
   { oddsKey: 'soccer_conmebol_copa_america', tsdbId: null, name: 'Copa América', group: 'Selecciones y torneos' },
   { oddsKey: 'soccer_international_friendlies', tsdbId: null, name: 'Amistosos internacionales', group: 'Selecciones y torneos' },
-  { oddsKey: 'soccer_conmebol_copa_libertadores', tsdbId: null, name: 'Copa Libertadores', group: 'Selecciones y torneos' },
-  { oddsKey: 'soccer_conmebol_copa_sudamericana', tsdbId: null, name: 'Copa Sudamericana', group: 'Selecciones y torneos' },
   { oddsKey: 'soccer_spain_copa_del_rey', tsdbId: null, name: 'Copa del Rey', group: 'Copas nacionales' },
   { oddsKey: 'soccer_italy_coppa_italia', tsdbId: null, name: 'Coppa Italia', group: 'Copas nacionales' },
   { oddsKey: 'soccer_germany_dfb_pokal', tsdbId: null, name: 'DFB-Pokal', group: 'Copas nacionales' },
@@ -151,10 +156,24 @@ const SOCCER_CATALOG: CatalogEntry[] = [
   { oddsKey: 'soccer_netherlands_eredivisie', tsdbId: '4337', name: 'Eredivisie', group: 'Otras ligas' },
   { oddsKey: 'soccer_efl_champ', tsdbId: null, name: 'Championship', group: 'Otras ligas' },
   { oddsKey: 'soccer_usa_mls', tsdbId: '4346', name: 'MLS', group: 'Otras ligas' },
-  { oddsKey: 'soccer_brazil_campeonato', tsdbId: null, name: 'Brasileirão', group: 'Otras ligas' },
-  { oddsKey: 'soccer_argentina_primera_division', tsdbId: null, name: 'Liga Profesional Argentina', group: 'Otras ligas' },
   { oddsKey: 'soccer_mexico_ligamx', tsdbId: null, name: 'Liga MX', group: 'Otras ligas' },
+  // Sudamérica: se listan siempre (aunque The Odds API esté en receso) porque
+  // ESPN da agenda y marcador gratis; así nunca parece que se ocultan.
+  { oddsKey: null, espnKey: 'espn:col.1', tsdbId: null, name: 'Liga BetPlay (Colombia)', group: 'Sudamérica', country: 'Colombia' },
+  { oddsKey: null, espnKey: 'espn:col.copa', tsdbId: null, name: 'Copa Colombia', group: 'Sudamérica', country: 'Colombia' },
+  { oddsKey: 'soccer_argentina_primera_division', tsdbId: null, name: 'Liga Profesional Argentina', group: 'Sudamérica', country: 'Argentina' },
+  { oddsKey: null, espnKey: 'espn:arg.copa', tsdbId: null, name: 'Copa Argentina', group: 'Sudamérica', country: 'Argentina' },
+  { oddsKey: 'soccer_brazil_campeonato', tsdbId: null, name: 'Brasileirão Série A', group: 'Sudamérica', country: 'Brasil' },
+  { oddsKey: 'soccer_brazil_serie_b', tsdbId: null, name: 'Brasileirão Série B', group: 'Sudamérica', country: 'Brasil' },
+  { oddsKey: 'soccer_chile_campeonato', tsdbId: null, name: 'Primera División de Chile', group: 'Sudamérica', country: 'Chile' },
+  { oddsKey: 'soccer_conmebol_copa_libertadores', tsdbId: null, name: 'Copa Libertadores', group: 'Sudamérica', country: 'CONMEBOL' },
+  { oddsKey: 'soccer_conmebol_copa_sudamericana', tsdbId: null, name: 'Copa Sudamericana', group: 'Sudamérica', country: 'CONMEBOL' },
 ]
+
+/** Claves de The Odds API de Sudamérica (para saber si hay cuotas reales). */
+export const SOUTH_AMERICA_ODDS_KEYS = new Set(
+  SOCCER_CATALOG.filter((entry) => entry.country && entry.oddsKey).map((entry) => entry.oddsKey as string),
+)
 
 const BASKETBALL_CATALOG: CatalogEntry[] = [
   { oddsKey: 'basketball_nba', tsdbId: '4387', name: 'NBA', group: 'NBA', core: true },
@@ -361,7 +380,7 @@ function buildLeagueOptions(sport: Sport, active: OddsSportRow[] | null): League
   if (!active) {
     // Sin catálogo de The Odds API: solo ligas con TheSportsDB.
     const ids = new Set(SPORTSDB_ONLY[sport])
-    return [...SOCCER_CATALOG, ...BASKETBALL_CATALOG]
+    const tsdbLeagues = [...SOCCER_CATALOG, ...BASKETBALL_CATALOG]
       .filter((entry) => entry.tsdbId && ids.has(entry.tsdbId))
       .map((entry) => ({
         key: `tsdb:${entry.tsdbId}`,
@@ -371,6 +390,15 @@ function buildLeagueOptions(sport: Sport, active: OddsSportRow[] | null): League
         oddsKey: null,
         tsdbId: entry.tsdbId,
       }))
+    if (sport !== 'futbol') return tsdbLeagues
+    // Sudamérica sale de ESPN, que no necesita clave.
+    const southAmerica = SOCCER_CATALOG.flatMap((entry): LeagueOption[] => {
+      const key = entry.oddsKey ?? entry.espnKey
+      return entry.country && key && hasLiveFeed(key)
+        ? [{ key, sport, name: entry.name, group: entry.group, oddsKey: null, tsdbId: null }]
+        : []
+    })
+    return [...tsdbLeagues, ...southAmerica]
   }
 
   const activeKeys = new Set(active.filter((row) => row.active && !row.hasOutrights).map((row) => row.key))
@@ -389,16 +417,24 @@ function buildLeagueOptions(sport: Sport, active: OddsSportRow[] | null): League
   }
 
   const catalog = sport === 'futbol' ? SOCCER_CATALOG : BASKETBALL_CATALOG
-  return catalog
-    .filter((entry) => entry.oddsKey && activeKeys.has(entry.oddsKey))
-    .map((entry) => ({
-      key: entry.oddsKey as string,
-      sport,
-      name: entry.name,
-      group: entry.group,
-      oddsKey: entry.oddsKey,
-      tsdbId: entry.tsdbId,
-    }))
+  return catalog.flatMap((entry): LeagueOption[] => {
+    const oddsActive = Boolean(entry.oddsKey && activeKeys.has(entry.oddsKey))
+    // Sudamérica se lista siempre que ESPN la cubra; sin temporada activa en
+    // The Odds API no se piden cuotas (oddsKey null) y no se gastan créditos.
+    const key = entry.oddsKey ?? entry.espnKey ?? null
+    const listed = oddsActive || (entry.country !== undefined && key !== null && hasLiveFeed(key))
+    if (!listed || !key) return []
+    return [
+      {
+        key,
+        sport,
+        name: entry.name,
+        group: entry.group,
+        oddsKey: oddsActive ? entry.oddsKey : null,
+        tsdbId: entry.tsdbId,
+      },
+    ]
+  })
 }
 
 function oddsEventToMatch(league: LeagueOption, raw: unknown): CenterMatch | null {
@@ -1123,6 +1159,69 @@ export function loadMatchCenter(
   return () => {
     cancelled = true
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Sudamérica: jornada de hoy y mañana                                 */
+/* ------------------------------------------------------------------ */
+
+export interface RegionLeagueWindow {
+  key: string
+  name: string
+  country: SouthAmericaCountry
+  /** Partidos por jugar o en juego hoy y mañana (hora de Colombia). */
+  today: number
+  tomorrow: number
+  /** Próximo partido de la ventana, si hay. */
+  next: { home: string; away: string; start: string } | null
+  /** The Odds API tiene la liga activa (cuotas reales posibles). */
+  oddsActive: boolean
+  /** ESPN respondió (si no, no se puede afirmar que no hay partidos). */
+  ok: boolean
+}
+
+/**
+ * Partidos de Sudamérica hoy y mañana según ESPN (gratis, en caché), por
+ * liga. Sirve para decir con claridad si hay jornada o si la liga está en
+ * receso, en vez de dar la impresión de que un filtro oculta partidos.
+ */
+export async function fetchSouthAmericaWindow(
+  leagues: LeagueOption[],
+  now = Date.now(),
+): Promise<RegionLeagueWindow[]> {
+  const todayKey = bogotaDateKey(now)
+  const tomorrowKey = addDays(todayKey, 1)
+  const listed = new Map(leagues.map((league) => [league.key, league]))
+  const entries = SOCCER_CATALOG.filter((entry) => entry.country)
+  return Promise.all(
+    entries.map(async (entry): Promise<RegionLeagueWindow> => {
+      const key = (entry.oddsKey ?? entry.espnKey) as string
+      // ESPN agrupa por día de EE. UU.: se pide también el día siguiente.
+      const results = await Promise.all(
+        [todayKey, tomorrowKey, addDays(todayKey, 2)].map((day) =>
+          fetchLiveDay(key, 'futbol', day, todayKey),
+        ),
+      )
+      const games = results
+        .flatMap((result) => result.games)
+        .filter((game) => {
+          const day = bogotaDateKey(game.start)
+          return (day === todayKey || day === tomorrowKey) && game.status !== 'finished' && game.status !== 'postponed'
+        })
+        .sort((a, b) => a.start.localeCompare(b.start))
+      const unique = [...new Map(games.map((game) => [game.id, game])).values()]
+      return {
+        key,
+        name: entry.name,
+        country: entry.country as SouthAmericaCountry,
+        today: unique.filter((game) => bogotaDateKey(game.start) === todayKey).length,
+        tomorrow: unique.filter((game) => bogotaDateKey(game.start) === tomorrowKey).length,
+        next: unique[0] ? { home: unique[0].home, away: unique[0].away, start: unique[0].start } : null,
+        oddsActive: Boolean(listed.get(key)?.oddsKey),
+        ok: results.some((result) => result.ok),
+      }
+    }),
+  )
 }
 
 /* ------------------------------------------------------------------ */
