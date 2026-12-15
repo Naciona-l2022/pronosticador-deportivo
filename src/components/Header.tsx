@@ -1,7 +1,8 @@
 import type { ParleyFilters, SportFilter } from '../types'
 import { formatCurrency, formatInteger } from '../utils/format'
 import { RISK_FILTERS, RISK_META, SPORTS_META, SPORT_ORDER } from '../utils/parley'
-import { LayersIcon, LogoIcon, SearchIcon, SportIcon, XIcon } from './icons'
+import { BrandMark, BrandName } from './BrandLogo'
+import { LayersIcon, SearchIcon, SportIcon, XIcon } from './icons'
 
 interface HeaderProps {
   filters: ParleyFilters
@@ -45,12 +46,10 @@ export function Header({
         {/* Fila superior: marca + monto base */}
         <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-3 py-3 sm:gap-x-6 sm:py-3.5">
           <div className="flex items-center gap-2.5 sm:gap-3">
-            <div className="grid h-8 w-8 place-items-center rounded-lg bg-acid text-[#0b0e13]">
-              <LogoIcon className="h-4 w-4" />
-            </div>
+            <BrandMark />
             <div>
-              <p className="text-[15px] leading-none font-semibold tracking-tight text-white">
-                Pronosticador <span className="text-slate-400">Pro</span>
+              <p>
+                <BrandName />
               </p>
               <p className="mt-1.5 hidden text-[10.5px] font-medium tracking-[0.06em] text-muted uppercase sm:block">
                 Fútbol · Baloncesto · Tenis

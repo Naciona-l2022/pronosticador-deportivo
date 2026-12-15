@@ -6,7 +6,7 @@ type BaseLeg = Omit<ParleyLeg, 'investigacion' | 'esDatoReal' | 'fuenteDato'>
 type BaseParley = Omit<Parley, 'legs'> & { legs: BaseLeg[] }
 
 /**
- * Datos simulados para la primera versión de Pronosticador Pro.
+ * Datos simulados para la primera versión de GanaPlay.
  * No provienen de ninguna API: son ejemplos realistas para validar la interfaz.
  * Las cuotas totales se calculan multiplicando las cuotas de cada pata.
  */

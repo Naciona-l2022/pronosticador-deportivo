@@ -1,4 +1,4 @@
-# Pronosticador Pro
+# GanaPlay
 
 Interfaz base para una aplicación de análisis de parleys centrada en **fútbol, baloncesto y tenis**. Tema oscuro de alto contraste, diseño responsive y datos totalmente tipados. Incluye fichas de investigación por selección, simulador de parleys, generador automático por rango de riesgo y registro persistente de resultados en pesos colombianos. La capa de datos puede conectarse a una API deportiva real mediante variables de entorno; si no hay clave o la respuesta no trae estadísticas completas, la app usa un respaldo local marcado explícitamente. No consume casas de apuestas.
 

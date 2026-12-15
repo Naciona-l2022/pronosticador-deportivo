@@ -50,7 +50,7 @@ export function calculateTotalOdds(legs: ReadonlyArray<OddsLeg>): number {
 }
 
 /**
- * Clasifica una cuota total en los rangos oficiales de Pronosticador Pro:
+ * Clasifica una cuota total en los rangos oficiales de GanaPlay:
  * - moderada: 2.00x a 3.00x (ambos incluidos)
  * - riesgo: 5.00x a menos de 10.00x
  * - super_riesgo: 10.00x o más

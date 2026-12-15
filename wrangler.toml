@@ -1,4 +1,4 @@
-# Despliegue de Pronosticador Pro en Cloudflare Workers (archivos estáticos).
+# Despliegue de GanaPlay en Cloudflare Workers (archivos estáticos).
 # El sitio es 100% estático: Vite genera la carpeta `dist` y Cloudflare la sirve.
 #
 #   npm run build          -> genera ./dist

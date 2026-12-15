@@ -12,16 +12,6 @@ const strokeProps = {
   'aria-hidden': true,
 } as const
 
-export function LogoIcon(props: IconProps) {
-  return (
-    <svg viewBox="0 0 24 24" {...strokeProps} {...props}>
-      <path d="M4 17.5 9.5 12l4 3.5L20 7.5" />
-      <path d="M15 7.5h5v5" />
-      <circle cx="4" cy="17.5" r="1.4" fill="currentColor" stroke="none" />
-    </svg>
-  )
-}
-
 export function SportIcon({ sport, ...props }: IconProps & { sport: Sport }) {
   if (sport === 'futbol') {
     return (
