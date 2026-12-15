@@ -36,6 +36,14 @@ import { calculateParleyPayout } from './utils/parleyCalculator'
 import { evaluateParley, isSettleableLeg, type FinalScore } from './utils/parleySettlement'
 import { RefreshIcon } from './components/icons'
 import { useCloudParleys, type CloudSyncState } from './hooks/useCloudParleys'
+import {
+  formatParleyDay,
+  parleyDate,
+  parleyDayView,
+  stampParleyDate,
+  type ParleyDayView,
+} from './utils/parleyDay'
+import { bogotaDateKey } from './utils/week'
 
 const STAKE_STORAGE_KEY = 'pronosticador-pro:stake'
 /**
@@ -233,6 +241,9 @@ function App({ headerActions, uid = null }: AppProps) {
     onFirstSync: clearLegacyStorage,
   })
   const [settlementTick, setSettlementTick] = useState(0)
+  // Día actual en Colombia: cambia solo a medianoche y reacomoda las listas.
+  const [todayKey, setTodayKey] = useState(() => bogotaDateKey(Date.now()))
+  const [dayView, setDayView] = useState<ParleyDayView>('hoy')
   const [legStates, setLegStates] = useState<ReadonlyMap<string, LegMatchState>>(() => new Map())
   const [reevaluating, setReevaluating] = useState(false)
   const [reevaluationNote, setReevaluationNote] = useState<string | null>(null)
@@ -282,14 +293,18 @@ function App({ headerActions, uid = null }: AppProps) {
 
   const resetFilters = () => setFilters(DEFAULT_FILTERS)
 
+  // Cada parley nuevo queda fechado con el día de su jornada (hora de Colombia).
   function addCustomParley(parley: Parley) {
-    setCustomParleys((current) => [parley, ...current])
+    const stamped = stampParleyDate(parley)
+    setCustomParleys((current) => [stamped, ...current])
     setFilters(DEFAULT_FILTERS)
+    setDayView(parleyDayView(stamped, bogotaDateKey(Date.now())))
   }
 
   function addGeneratedParleys(parleys: Parley[]) {
     if (parleys.length === 0) return
-    setCustomParleys((current) => [...parleys, ...current])
+    const now = Date.now()
+    setCustomParleys((current) => [...parleys.map((parley) => stampParleyDate(parley, now)), ...current])
   }
 
   // Al generar se consulta la fuente: la caché de sesión evita peticiones repetidas.
@@ -366,19 +381,47 @@ function App({ headerActions, uid = null }: AppProps) {
     [customParleys],
   )
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setTodayKey(bogotaDateKey(Date.now())), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  // Separación por día de jornada: los de hoy, los de días siguientes y los de
+  // días anteriores (jugados o vencidos) nunca se mezclan en la misma lista.
+  const parleysByView = useMemo(() => {
+    const buckets: Record<ParleyDayView, Parley[]> = { hoy: [], proximos: [], anteriores: [] }
+    for (const parley of allParleys) buckets[parleyDayView(parley, todayKey)].push(parley)
+    return buckets
+  }, [allParleys, todayKey])
+
+  const viewParleys = parleysByView[dayView]
+
   const filteredParleys = useMemo(
-    () => filterParleys(allParleys, filters),
-    [allParleys, filters],
+    () => filterParleys(viewParleys, filters),
+    [viewParleys, filters],
   )
 
   // Para los contadores del hero: respeta deporte y búsqueda, no el riesgo.
   const scopeParleys = useMemo(
-    () => filterParleys(allParleys, { ...filters, risk: 'todos' }),
-    [allParleys, filters],
+    () => filterParleys(viewParleys, { ...filters, risk: 'todos' }),
+    [viewParleys, filters],
   )
 
   const riskCounts = useMemo(() => countByRisk(scopeParleys), [scopeParleys])
   const sections = useMemo(() => groupByRisk(filteredParleys), [filteredParleys])
+
+  // Días anteriores: agrupados por fecha, del más reciente al más antiguo.
+  const pastDays = useMemo(() => {
+    if (dayView !== 'anteriores') return []
+    const days = new Map<string, Parley[]>()
+    for (const parley of filteredParleys) {
+      const key = parleyDate(parley) ?? 'sin-fecha'
+      days.set(key, [...(days.get(key) ?? []), parley])
+    }
+    return [...days.entries()]
+      .sort(([a], [b]) => (a === 'sin-fecha' ? 1 : b === 'sin-fecha' ? -1 : b.localeCompare(a)))
+      .map(([key, parleys]) => ({ key, parleys, sections: groupByRisk(parleys) }))
+  }, [dayView, filteredParleys])
 
   useEffect(() => {
     const value = Number.parseFloat(stakeInput)
@@ -618,7 +661,7 @@ function App({ headerActions, uid = null }: AppProps) {
           stakeInput={stakeInput}
           onStakeChange={setStakeInput}
           resultCount={filteredParleys.length}
-          totalCount={allParleys.length}
+          totalCount={viewParleys.length}
           actions={headerActions}
         />
 
@@ -627,7 +670,7 @@ function App({ headerActions, uid = null }: AppProps) {
             counts={riskCounts}
             activeRisk={filters.risk}
             onRiskChange={(risk) => updateFilters({ risk })}
-            totalParleys={allParleys.length}
+            totalParleys={viewParleys.length}
             sourceLabel={sourceLabel}
           />
 
@@ -702,9 +745,56 @@ function App({ headerActions, uid = null }: AppProps) {
             </div>
           </div>
 
-          <div className="mt-8">
-            {sections.length === 0 ? (
+          <DayViewTabs
+            value={dayView}
+            counts={{
+              hoy: parleysByView.hoy.length,
+              proximos: parleysByView.proximos.length,
+              anteriores: parleysByView.anteriores.length,
+            }}
+            onChange={setDayView}
+          />
+
+          <div className="mt-6">
+            {viewParleys.length === 0 ? (
+              <EmptyState
+                title={DAY_VIEW_EMPTY[dayView].title}
+                message={DAY_VIEW_EMPTY[dayView].message}
+              />
+            ) : sections.length === 0 ? (
               <EmptyState onReset={resetFilters} />
+            ) : dayView === 'anteriores' ? (
+              pastDays.map((day) => (
+                <section
+                  key={day.key}
+                  aria-label={`Parleys del ${day.key}`}
+                  className="mt-10 first:mt-0"
+                >
+                  <h2 className="mb-5 flex flex-wrap items-baseline gap-x-2 gap-y-1 border-b border-line/60 pb-2 text-[15px] font-semibold text-white">
+                    {day.key === 'sin-fecha' ? 'Fecha sin confirmar' : formatParleyDay(day.key, todayKey)}
+                    <span className="font-mono text-[11px] font-normal text-slate-400">
+                      {day.parleys.length} {day.parleys.length === 1 ? 'parley' : 'parleys'}
+                      {' · '}
+                      {pastDayTally(day.parleys, resultStatuses)}
+                    </span>
+                  </h2>
+                  {day.sections.map((section) => (
+                    <RiskSection
+                      key={section.meta.id}
+                      idSuffix={day.key}
+                      level={section.meta.id}
+                      parleys={section.parleys}
+                      stake={stake}
+                      results={resultStatuses}
+                      autoNotes={autoNotes}
+                      legStates={legStates}
+                      onResultChange={handleResultChange}
+                      onDelete={deleteParley}
+                      todayKey={todayKey}
+                    />
+                  ))}
+                </section>
+              ))
             ) : (
               sections.map((section) => (
                 <RiskSection
@@ -717,6 +807,7 @@ function App({ headerActions, uid = null }: AppProps) {
                   legStates={legStates}
                   onResultChange={handleResultChange}
                   onDelete={deleteParley}
+                  todayKey={todayKey}
                 />
               ))
             )}
@@ -725,6 +816,82 @@ function App({ headerActions, uid = null }: AppProps) {
 
         <Footer />
       </div>
+    </div>
+  )
+}
+
+const DAY_VIEW_LABEL: Record<ParleyDayView, string> = {
+  hoy: 'Hoy',
+  proximos: 'Próximos días',
+  anteriores: 'Días anteriores',
+}
+
+const DAY_VIEW_EMPTY: Record<ParleyDayView, { title: string; message: string }> = {
+  hoy: {
+    title: 'Sin parleys para hoy',
+    message: 'Genera el parley del día o arma uno con los partidos de hoy. Los de otros días están en sus pestañas.',
+  },
+  proximos: {
+    title: 'Sin parleys para los próximos días',
+    message: 'Aquí aparecen los parleys armados con partidos de mañana en adelante.',
+  },
+  anteriores: {
+    title: 'Sin parleys de días anteriores',
+    message: 'Cuando termine la jornada, los parleys de hoy pasan aquí con su fecha y resultado.',
+  },
+}
+
+function pastDayTally(parleys: Parley[], statuses: Record<string, ParleyResultStatus>): string {
+  let won = 0
+  let lost = 0
+  for (const parley of parleys) {
+    if (statuses[parley.id] === 'ganado') won += 1
+    else if (statuses[parley.id] === 'perdido') lost += 1
+  }
+  const open = parleys.length - won - lost
+  return [`${won} ganados`, `${lost} perdidos`, open > 0 ? `${open} sin resultado` : null]
+    .filter(Boolean)
+    .join(' · ')
+}
+
+function DayViewTabs({
+  value,
+  counts,
+  onChange,
+}: {
+  value: ParleyDayView
+  counts: Record<ParleyDayView, number>
+  onChange: (view: ParleyDayView) => void
+}) {
+  const views: ParleyDayView[] = ['hoy', 'proximos', 'anteriores']
+  return (
+    <div
+      role="tablist"
+      aria-label="Parleys por día"
+      className="mt-5 flex max-w-full min-w-0 flex-wrap items-center gap-1"
+    >
+      {views.map((view) => {
+        const active = value === view
+        return (
+          <button
+            key={view}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            onClick={() => onChange(view)}
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-3 text-[12.5px] font-semibold whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none ${
+              active
+                ? 'border-white/15 bg-white/[0.08] text-white'
+                : 'border-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
+            }`}
+          >
+            {DAY_VIEW_LABEL[view]}
+            <span className={`font-mono text-[11px] ${active ? 'text-acid' : 'text-slate-500'}`}>
+              {counts[view]}
+            </span>
+          </button>
+        )
+      })}
     </div>
   )
 }

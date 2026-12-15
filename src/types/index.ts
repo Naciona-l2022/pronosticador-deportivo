@@ -116,6 +116,13 @@ export interface Parley {
   custom?: boolean
   /** Indica si el ticket fue generado automáticamente a partir de selecciones. */
   generated?: boolean
+  /**
+   * Día de la jornada (YYYY-MM-DD, hora de Colombia): el del primer partido o,
+   * sin horarios, el de creación. Se fija al crear el parley y no se cambia.
+   */
+  fecha?: string
+  /** Momento de creación (ISO). */
+  creadoEn?: string
 }
 
 /** Registro persistido del resultado de un parley. */

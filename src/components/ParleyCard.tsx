@@ -18,7 +18,9 @@ import { legMatchKey } from '../utils/parleySettlement'
 import { ParleyLegItem } from './ParleyLegItem'
 import { ResultControl } from './ResultControl'
 import { RiskBadge } from './RiskBadge'
-import { CheckIcon, SearchIcon, SparklesIcon, SportIcon } from './icons'
+import { CalendarIcon, CheckIcon, SearchIcon, SparklesIcon, SportIcon } from './icons'
+import { firstKickoff, formatParleyDay, parleyDate } from '../utils/parleyDay'
+import { bogotaMidnight, formatRelativeKickoff } from '../utils/week'
 
 interface ParleyCardProps {
   parley: Parley
@@ -28,6 +30,8 @@ interface ParleyCardProps {
   autoNote?: string
   legStates: ReadonlyMap<string, LegMatchState>
   onResultChange: (status: ParleyResultStatus) => void
+  /** Día actual en Colombia (YYYY-MM-DD) para rotular la jornada. */
+  todayKey: string
   /** Elimina el parley (y su resultado) de la cuenta. */
   onDelete?: () => void
 }
@@ -89,6 +93,7 @@ export function ParleyCard({
   legStates,
   onResultChange,
   onDelete,
+  todayKey,
 }: ParleyCardProps) {
   const { totalOdds, riskLevel: risk } = calculateParley(parley.legs)
   const payout = calculatePayout(stake, totalOdds)
@@ -162,6 +167,7 @@ export function ParleyCard({
         <h3 className="mt-3 text-[16px] leading-snug font-semibold text-white">
           {parley.title}
         </h3>
+        <ParleyDayLine parley={parley} todayKey={todayKey} />
 
         <div className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] items-end gap-4 border-y border-line/70 py-4">
           <div>
@@ -315,5 +321,25 @@ export function ParleyCard({
         </div>
       </div>
     </article>
+  )
+}
+
+/** Día y hora de la jornada del parley (hora de Colombia): "Hoy · 15:00". */
+function ParleyDayLine({ parley, todayKey }: { parley: Parley; todayKey: string }) {
+  const kickoff = firstKickoff(parley)
+  const day = parleyDate(parley)
+  // Mediodía de hoy en Colombia: solo importa el día para "Hoy"/"Mañana"/"Ayer".
+  const label = kickoff
+    ? formatRelativeKickoff(kickoff, bogotaMidnight(todayKey) + 12 * 3_600_000)
+    : day
+      ? formatParleyDay(day, todayKey)
+      : null
+
+  return (
+    <p className="mt-1 flex items-center gap-1.5 text-[11.5px] font-medium text-slate-400">
+      <CalendarIcon className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+      <span className="text-slate-500">Jornada:</span>
+      <span className="text-slate-200">{label ?? 'Fecha por confirmar'}</span>
+    </p>
   )
 }

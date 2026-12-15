@@ -14,6 +14,10 @@ interface RiskSectionProps {
   legStates: ReadonlyMap<string, LegMatchState>
   onResultChange: (parley: Parley, status: ParleyResultStatus) => void
   onDelete?: (parley: Parley) => void
+  /** Distingue los ids de encabezado cuando hay varias listas (una por día). */
+  idSuffix?: string
+  /** Día actual en Colombia (YYYY-MM-DD). */
+  todayKey: string
 }
 
 export function RiskSection({
@@ -25,9 +29,11 @@ export function RiskSection({
   legStates,
   onResultChange,
   onDelete,
+  idSuffix,
+  todayKey,
 }: RiskSectionProps) {
   const meta = RISK_META[level]
-  const headingId = `risk-${level}`
+  const headingId = idSuffix ? `risk-${level}-${idSuffix}` : `risk-${level}`
 
   return (
     <section aria-labelledby={headingId} className="mt-9 first:mt-0">
@@ -66,6 +72,7 @@ export function RiskSection({
             legStates={legStates}
             onResultChange={(status) => onResultChange(parley, status)}
             onDelete={onDelete ? () => onDelete(parley) : undefined}
+            todayKey={todayKey}
           />
         ))}
       </div>
