@@ -48,7 +48,7 @@ export function Header({
     <header className="relative z-40 border-b border-line bg-base/90 backdrop-blur-md lg:sticky lg:top-0">
       <div className="mx-auto w-full max-w-[1400px] px-4 sm:px-6">
         {/* Fila superior: marca + monto base */}
-        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-3 py-3 sm:gap-x-6 sm:py-3.5">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-3 py-3 sm:gap-x-6 sm:py-3.5">
           <div className="flex items-center gap-2.5 sm:gap-3">
             <BrandMark />
             <div>
@@ -61,21 +61,21 @@ export function Header({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center justify-end gap-2.5">
+          <div className="flex w-full min-w-0 max-w-full flex-wrap items-center justify-start gap-2.5 sm:w-auto sm:justify-end">
             <span className="hidden items-center gap-1.5 px-1 text-[12px] font-medium text-slate-400 md:inline-flex">
               {resultCount === totalCount
                 ? `${totalCount} parleys`
                 : `${resultCount} de ${totalCount}`}
             </span>
 
-            <div className="flex items-center gap-2 rounded-lg border border-line bg-panel py-1 pr-1 pl-2.5 sm:pl-3">
+            <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-line bg-panel py-1.5 pr-1.5 pl-2.5 sm:w-auto sm:flex-nowrap sm:py-1 sm:pr-1 sm:pl-3">
               <label
                 htmlFor="stake-input"
-                className="sr-only text-[11px] font-semibold tracking-[0.06em] text-muted uppercase sm:not-sr-only sm:inline"
+                className="shrink-0 text-[11px] font-semibold tracking-[0.06em] whitespace-nowrap text-muted uppercase"
               >
                 Monto COP
               </label>
-              <div className="flex h-8 items-center rounded-lg bg-base px-2 ring-1 ring-line transition focus-within:ring-acid/60">
+              <div className="flex h-8 min-w-0 shrink-0 items-center rounded-lg bg-base px-2 ring-1 ring-line transition focus-within:ring-acid/60">
                 <span className="text-sm text-muted">$</span>
                 <input
                   id="stake-input"
@@ -91,7 +91,7 @@ export function Header({
                   className="w-20 bg-transparent text-right text-sm font-semibold text-white outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 />
               </div>
-              <div className="hidden items-center gap-1 sm:flex">
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
                 {STAKE_PRESETS.map((preset) => (
                   <button
                     key={preset}
@@ -100,7 +100,7 @@ export function Header({
                     aria-pressed={activeStake === preset}
                     aria-label={`Monto base ${formatCurrency(preset)} COP`}
                     title={formatCurrency(preset)}
-                    className={`h-7 rounded-md px-1.5 text-[11.5px] font-semibold whitespace-nowrap transition-colors ${
+                    className={`h-7 shrink-0 rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors ${
                       activeStake === preset
                         ? 'bg-white/10 text-white'
                         : 'text-slate-400 hover:bg-white/5 hover:text-white'
