@@ -31,6 +31,8 @@ import { bogotaMidnight, formatRelativeKickoff } from '../utils/week'
 interface ParleyCardProps {
   parley: Parley
   stake: number
+  /** El monto es el registrado al cerrar el resultado de este parley. */
+  stakeRecorded?: boolean
   resultStatus: ParleyResultStatus
   /** Presente si el estado se detectó automáticamente con resultados finalizados. */
   autoNote?: string
@@ -94,6 +96,7 @@ function SportChip({ sport }: { sport: Sport }) {
 export function ParleyCard({
   parley,
   stake,
+  stakeRecorded = false,
   resultStatus,
   autoNote,
   legStates,
@@ -254,7 +257,9 @@ export function ParleyCard({
           </div>
         </div>
         <p className="mt-1 text-right text-[10.5px] text-slate-400">
-          Montos en pesos colombianos (COP), sin decimales
+          {stakeRecorded
+            ? 'Monto registrado con el resultado de este parley (COP), sin decimales'
+            : 'Montos en pesos colombianos (COP), sin decimales'}
         </p>
 
         <div className="mt-3">

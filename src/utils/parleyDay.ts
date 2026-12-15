@@ -52,19 +52,40 @@ export function stampParleyDate(parley: Parley, now = Date.now()): Parley {
 }
 
 /**
- * Hoy: la jornada empezó hoy o sigue hoy (partidos de hoy en adelante).
- * Próximos: todos sus partidos son de días siguientes.
- * Anteriores: su último partido fue antes de hoy, o no tiene fecha conocida.
+ * Completa la fecha de un parley que no la tenga guardada (versiones
+ * anteriores), deducida solo de sus propios datos: partidos, creación o id.
+ * Nunca usa la fecha actual ni cambia una fecha ya guardada. Si no hay nada
+ * que completar devuelve el mismo objeto.
+ */
+export function ensureParleyDate(parley: Parley): Parley {
+  if (isDateKey(parley.fecha)) return parley
+  const fecha = parleyDate(parley)
+  return fecha ? { ...parley, fecha } : parley
+}
+
+/** Día fijo del parley o 'sin-fecha' cuando no se puede saber. */
+export const NO_DATE_KEY = 'sin-fecha'
+
+export function parleyDayKey(parley: Parley): string {
+  return parleyDate(parley) ?? NO_DATE_KEY
+}
+
+/**
+ * Pestaña según la fecha propia del parley (hora de Colombia), y solo por
+ * ella: antes de hoy → Días anteriores; hoy → Hoy; después → Próximos días.
+ * Un parley de un día anterior nunca vuelve a "Hoy" aunque alguna de sus
+ * patas se juegue hoy. Sin fecha conocida va a Días anteriores.
  */
 export function parleyDayView(parley: Parley, todayKey: string): ParleyDayView {
-  const days = legDayKeys(parley)
-  const stored = parleyDate(parley)
-  const first = days[0] ?? stored
-  const last = days[days.length - 1] ?? stored
-  if (!first || !last) return 'anteriores'
-  if (last < todayKey) return 'anteriores'
-  if (first > todayKey) return 'proximos'
+  const day = parleyDate(parley)
+  if (!day || day < todayKey) return 'anteriores'
+  if (day > todayKey) return 'proximos'
   return 'hoy'
+}
+
+/** Parleys de exactamente ese día (o 'sin-fecha'). */
+export function parleysOfDay(parleys: Parley[], dayKey: string): Parley[] {
+  return parleys.filter((parley) => parleyDayKey(parley) === dayKey)
 }
 
 /** "Hoy", "Mañana", "Ayer" o "lunes, 14 de diciembre". */

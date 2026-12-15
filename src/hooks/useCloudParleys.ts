@@ -8,6 +8,7 @@ import {
 } from '../services/parleyCloud'
 import { parleyCreatedAt } from '../services/matchCenterService'
 import type { Parley, ParleyResultRecord } from '../types'
+import { ensureParleyDate } from '../utils/parleyDay'
 
 /**
  * Estado visible de la sincronización. Nunca expone errores técnicos: si la
@@ -56,7 +57,9 @@ export function toEntries(
 
 export function fromEntries(entries: Map<string, CloudParleyEntry>) {
   const sorted = [...entries.entries()].sort((a, b) => b[1].sortKey - a[1].sortKey)
-  const parleys = sorted.flatMap(([, entry]) => (entry.parley ? [entry.parley] : []))
+  // Cada parley conserva su fecha; a los de versiones anteriores se les
+  // completa con sus propios datos (nunca con la de hoy) y así se guarda.
+  const parleys = sorted.flatMap(([, entry]) => (entry.parley ? [ensureParleyDate(entry.parley)] : []))
   const results: Record<string, ParleyResultRecord> = {}
   for (const [id, entry] of sorted) if (entry.result) results[id] = entry.result
   return { parleys, results }

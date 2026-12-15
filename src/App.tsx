@@ -37,9 +37,12 @@ import { evaluateParley, isSettleableLeg, type FinalScore } from './utils/parley
 import { RefreshIcon } from './components/icons'
 import { useCloudParleys, type CloudSyncState } from './hooks/useCloudParleys'
 import {
+  ensureParleyDate,
   formatParleyDay,
-  parleyDate,
+  NO_DATE_KEY,
+  parleyDayKey,
   parleyDayView,
+  parleysOfDay,
   stampParleyDate,
   type ParleyDayView,
 } from './utils/parleyDay'
@@ -169,7 +172,8 @@ function isStoredParley(value: unknown): value is Parley {
 
 function readStoredCustomParleys(uid: string | null): Parley[] {
   const parsed = readStoredJson(uid, 'parleys')
-  return Array.isArray(parsed) ? parsed.filter(isStoredParley) : []
+  // Fecha propia de cada parley: la guardada o, si falta, la de sus datos.
+  return Array.isArray(parsed) ? parsed.filter(isStoredParley).map(ensureParleyDate) : []
 }
 
 function readStoredResults(uid: string | null): Record<string, ParleyResultRecord> {
@@ -244,6 +248,8 @@ function App({ headerActions, uid = null }: AppProps) {
   // Día actual en Colombia: cambia solo a medianoche y reacomoda las listas.
   const [todayKey, setTodayKey] = useState(() => bogotaDateKey(Date.now()))
   const [dayView, setDayView] = useState<ParleyDayView>('hoy')
+  // Días anteriores: todos o un día exacto (YYYY-MM-DD o 'sin-fecha').
+  const [pastDay, setPastDay] = useState<string>(ALL_PAST_DAYS)
   const [legStates, setLegStates] = useState<ReadonlyMap<string, LegMatchState>>(() => new Map())
   const [reevaluating, setReevaluating] = useState(false)
   const [reevaluationNote, setReevaluationNote] = useState<string | null>(null)
@@ -394,7 +400,29 @@ function App({ headerActions, uid = null }: AppProps) {
     return buckets
   }, [allParleys, todayKey])
 
-  const viewParleys = parleysByView[dayView]
+  // Días con parleys antes de hoy (más reciente primero) para el selector.
+  const pastDayOptions = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const parley of parleysByView.anteriores) {
+      const key = parleyDayKey(parley)
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    return [...counts.entries()]
+      .sort(([a], [b]) => (a === NO_DATE_KEY ? 1 : b === NO_DATE_KEY ? -1 : b.localeCompare(a)))
+      .map(([key, count]) => ({ key, count }))
+  }, [parleysByView])
+
+  // Un día que ya no tiene parleys (p. ej. se borraron) vuelve a "Todos".
+  const activePastDay = pastDayOptions.some((option) => option.key === pastDay) ? pastDay : ALL_PAST_DAYS
+
+  // Solo sale del grupo de su pestaña: un día anterior nunca incluye los de hoy.
+  const viewParleys = useMemo(
+    () =>
+      dayView === 'anteriores' && activePastDay !== ALL_PAST_DAYS
+        ? parleysOfDay(parleysByView.anteriores, activePastDay)
+        : parleysByView[dayView],
+    [dayView, activePastDay, parleysByView],
+  )
 
   const filteredParleys = useMemo(
     () => filterParleys(viewParleys, filters),
@@ -415,11 +443,11 @@ function App({ headerActions, uid = null }: AppProps) {
     if (dayView !== 'anteriores') return []
     const days = new Map<string, Parley[]>()
     for (const parley of filteredParleys) {
-      const key = parleyDate(parley) ?? 'sin-fecha'
+      const key = parleyDayKey(parley)
       days.set(key, [...(days.get(key) ?? []), parley])
     }
     return [...days.entries()]
-      .sort(([a], [b]) => (a === 'sin-fecha' ? 1 : b === 'sin-fecha' ? -1 : b.localeCompare(a)))
+      .sort(([a], [b]) => (a === NO_DATE_KEY ? 1 : b === NO_DATE_KEY ? -1 : b.localeCompare(a)))
       .map(([key, parleys]) => ({ key, parleys, sections: groupByRisk(parleys) }))
   }, [dayView, filteredParleys])
 
@@ -638,6 +666,13 @@ function App({ headerActions, uid = null }: AppProps) {
     return notes
   }, [results])
 
+  // Montos del parley ya cerrado: los registrados con su resultado, no el monto actual.
+  const recordedStakes = useMemo(() => {
+    const stakes: Record<string, number> = {}
+    for (const [id, record] of Object.entries(results)) stakes[id] = record.stake
+    return stakes
+  }, [results])
+
   const resultStatuses = useMemo(() => {
     const statuses: Record<string, ParleyResultStatus> = {}
     for (const [id, record] of Object.entries(results)) {
@@ -755,6 +790,15 @@ function App({ headerActions, uid = null }: AppProps) {
             onChange={setDayView}
           />
 
+          {dayView === 'anteriores' && pastDayOptions.length > 0 ? (
+            <PastDayPicker
+              value={activePastDay}
+              options={pastDayOptions}
+              todayKey={todayKey}
+              onChange={setPastDay}
+            />
+          ) : null}
+
           <div className="mt-6">
             {viewParleys.length === 0 ? (
               <EmptyState
@@ -771,7 +815,7 @@ function App({ headerActions, uid = null }: AppProps) {
                   className="mt-10 first:mt-0"
                 >
                   <h2 className="mb-5 flex flex-wrap items-baseline gap-x-2 gap-y-1 border-b border-line/60 pb-2 text-[15px] font-semibold text-white">
-                    {day.key === 'sin-fecha' ? 'Fecha sin confirmar' : formatParleyDay(day.key, todayKey)}
+                    {pastDayLabel(day.key, todayKey)}
                     <span className="font-mono text-[11px] font-normal text-slate-400">
                       {day.parleys.length} {day.parleys.length === 1 ? 'parley' : 'parleys'}
                       {' · '}
@@ -785,6 +829,7 @@ function App({ headerActions, uid = null }: AppProps) {
                       level={section.meta.id}
                       parleys={section.parleys}
                       stake={stake}
+                      recordedStakes={recordedStakes}
                       results={resultStatuses}
                       autoNotes={autoNotes}
                       legStates={legStates}
@@ -802,6 +847,7 @@ function App({ headerActions, uid = null }: AppProps) {
                   level={section.meta.id}
                   parleys={section.parleys}
                   stake={stake}
+                  recordedStakes={recordedStakes}
                   results={resultStatuses}
                   autoNotes={autoNotes}
                   legStates={legStates}
@@ -845,6 +891,60 @@ const DAY_VIEW_EMPTY: Record<ParleyDayView, { title: string; message: string }> 
     title: 'Sin parleys de días anteriores',
     message: 'Cuando termine la jornada, los parleys de hoy pasan aquí con su fecha y resultado.',
   },
+}
+
+const ALL_PAST_DAYS = 'todos'
+
+function pastDayLabel(key: string, todayKey: string): string {
+  return key === NO_DATE_KEY ? 'Fecha sin confirmar' : formatParleyDay(key, todayKey)
+}
+
+/** Selector de un día anterior exacto (hora de Colombia). */
+function PastDayPicker({
+  value,
+  options,
+  todayKey,
+  onChange,
+}: {
+  value: string
+  options: { key: string; count: number }[]
+  todayKey: string
+  onChange: (day: string) => void
+}) {
+  const total = options.reduce((sum, option) => sum + option.count, 0)
+  const items = [{ key: ALL_PAST_DAYS, count: total }, ...options]
+  return (
+    <div
+      role="group"
+      aria-label="Elegir un día anterior"
+      className="mt-3 flex max-w-full min-w-0 flex-wrap items-center gap-1.5"
+    >
+      <span className="mr-0.5 text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">Día</span>
+      {items.map((item) => {
+        const active = value === item.key
+        const label = item.key === ALL_PAST_DAYS ? 'Todos' : pastDayLabel(item.key, todayKey)
+        return (
+          <button
+            key={item.key}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onChange(item.key)}
+            title={item.key === ALL_PAST_DAYS || item.key === NO_DATE_KEY ? undefined : item.key}
+            className={`inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border px-2.5 text-[12px] font-medium whitespace-nowrap transition-all focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none ${
+              active
+                ? 'border-acid/45 bg-acid/[0.12] text-white pill-glow'
+                : 'border-white/[0.08] bg-white/[0.02] text-slate-400 hover:border-white/15 hover:text-slate-200'
+            }`}
+          >
+            {label}
+            <span className={`font-mono text-[10.5px] tabular-nums ${active ? 'text-acid' : 'text-slate-500'}`}>
+              {item.count}
+            </span>
+          </button>
+        )
+      })}
+    </div>
+  )
 }
 
 function pastDayTally(parleys: Parley[], statuses: Record<string, ParleyResultStatus>): string {

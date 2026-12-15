@@ -7,6 +7,8 @@ interface RiskSectionProps {
   level: RiskLevel
   parleys: Parley[]
   stake: number
+  /** Monto registrado de los parleys ya cerrados (id → COP). */
+  recordedStakes?: Record<string, number>
   results: Record<string, ParleyResultStatus>
   /** Detalle de los parleys liquidados automáticamente con resultados finales. */
   autoNotes: Record<string, string>
@@ -24,6 +26,7 @@ export function RiskSection({
   level,
   parleys,
   stake,
+  recordedStakes,
   results,
   autoNotes,
   legStates,
@@ -66,7 +69,8 @@ export function RiskSection({
           <ParleyCard
             key={parley.id}
             parley={parley}
-            stake={stake}
+            stake={recordedStakes?.[parley.id] ?? stake}
+            stakeRecorded={recordedStakes?.[parley.id] !== undefined}
             resultStatus={results[parley.id] ?? 'pendiente'}
             autoNote={autoNotes[parley.id]}
             legStates={legStates}
