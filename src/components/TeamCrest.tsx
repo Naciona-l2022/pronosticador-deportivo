@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { competitionLabel } from '../data/crests'
+import { clubInitials, competitionLabel } from '../data/crests'
 import { useCrest } from '../services/crestService'
 import type { ParleyLeg, Sport } from '../types'
 import { parseEvent, selectionSide } from '../utils/matches'
@@ -67,6 +67,31 @@ function CrestPlaceholder({
 }
 
 /**
+ * Respaldo cuando, tras probar las variantes de nombre, no hay escudo real:
+ * círculo neutro con las iniciales del club. Mismo tamaño que la imagen para
+ * no mover el alineado de la fila.
+ */
+function InitialsBadge({ name, px, className }: { name: string; px: number; className: string }) {
+  const initials = clubInitials(name)
+  return (
+    <span
+      role="img"
+      aria-label={`${name} (sin escudo disponible)`}
+      title={name}
+      className={`inline-grid shrink-0 place-items-center rounded-full border border-slate-600/70 bg-white/[0.04] font-semibold tracking-tight text-slate-400 select-none ${className}`}
+      style={{
+        width: px,
+        height: px,
+        fontSize: Math.max(7, Math.round(px * (initials.length > 1 ? 0.38 : 0.46))),
+        lineHeight: 1,
+      }}
+    >
+      {initials}
+    </span>
+  )
+}
+
+/**
  * Escudo real del equipo (TheSportsDB o URL de la fuente) con object-contain.
  * Si no existe o falla al cargar, se muestra el respaldo discreto.
  */
@@ -95,15 +120,20 @@ export function TeamCrest({ name, sport, src, size = 'sm', className = '' }: Tea
     )
   }
 
-  return (
-    <CrestPlaceholder
-      sport={sport}
-      px={px}
-      title={name}
-      pending={lookup.status === 'pending'}
-      className={className}
-    />
-  )
+  // Buscando (o tenis): contorno discreto. Sin escudo real: iniciales.
+  const searching = lookup.status === 'pending' || lookup.status === 'idle'
+  if (sport === 'tenis' || (searching && !failedSrc && !src)) {
+    return (
+      <CrestPlaceholder
+        sport={sport}
+        px={px}
+        title={name}
+        pending={lookup.status === 'pending'}
+        className={className}
+      />
+    )
+  }
+  return <InitialsBadge name={name} px={px} className={className} />
 }
 
 interface CrestPairProps {

@@ -85,6 +85,37 @@ const SEARCH_ALIASES: Record<string, string[]> = {
   brighton: ['Brighton and Hove Albion'],
   wolves: ['Wolverhampton Wanderers'],
   'celta de vigo': ['Celta Vigo'],
+  // Copa del Rey y categorías menores (nombres verificados en TheSportsDB).
+  zaragoza: ['Real Zaragoza'],
+  malaga: ['Málaga', 'Málaga CF'],
+  cartagena: ['FC Cartagena'],
+  'fc cartagena': ['FC Cartagena', 'Cartagena'],
+  'antequera cf': ['Antequera'],
+  'zamora cf': ['Zamora'],
+  'ce europa': ['CE Europa'],
+  'sporting gijon': ['Sporting Gijón', 'Sporting de Gijón'],
+  'racing santander': ['Racing Santander'],
+  // La búsqueda gratuita devuelve un solo equipo: "Alavés" da el femenino.
+  alaves: ['Deportivo Alavés'],
+  'athletic club': ['Athletic Bilbao'],
+  'cd castellon': ['Castellón'],
+  'real oviedo': ['Real Oviedo'],
+  'bradford city': ['Bradford City'],
+}
+
+/** Prefijos y sufijos societarios que TheSportsDB a menudo omite. */
+const CLUB_AFFIXES = new Set([
+  'cf', 'fc', 'ce', 'cd', 'ud', 'sd', 'rc', 'rcd', 'sad', 'afc', 'sc', 'ac', 'ssc', 'as', 'sv', 'fk', 'sk', 'bk',
+])
+
+/** Nombre sin "CF", "FC", "CE", "CD", "UD", "SD", "RC", "RCD", "SAD"… */
+export function cleanClubName(name: string): string {
+  const words = name
+    .replace(/\./g, ' ')
+    .split(/\s+/)
+    .filter(Boolean)
+  const kept = words.filter((word) => !CLUB_AFFIXES.has(crestKey(word)))
+  return (kept.length > 0 ? kept : words).join(' ')
 }
 
 /** Siglas sobrias de torneo para la agenda. */
@@ -113,9 +144,37 @@ export function knownCrest(name: string): string | null {
   return KNOWN_CRESTS[crestKey(name)] ?? null
 }
 
-/** Nombres a probar en la búsqueda, en orden. */
+/**
+ * Nombres a probar en la búsqueda, en orden: alias conocidos, el nombre
+ * original y la versión limpia sin sufijos ni prefijos societarios.
+ */
 export function crestSearchNames(name: string): string[] {
-  return SEARCH_ALIASES[crestKey(name)] ?? [name]
+  const cleaned = cleanClubName(name)
+  const candidates = [
+    ...(SEARCH_ALIASES[crestKey(name)] ?? []),
+    ...(SEARCH_ALIASES[crestKey(cleaned)] ?? []),
+    name,
+    cleaned,
+  ]
+  const seen = new Set<string>()
+  return candidates.filter((candidate) => {
+    const key = crestKey(candidate)
+    if (!key || seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+const INITIALS_SKIP = new Set(['de', 'del', 'la', 'las', 'los', 'el', 'y', 'and', 'the', 'club', 'of'])
+
+/** Iniciales sobrias (máx. 2 letras) para clubes sin escudo disponible. */
+export function clubInitials(name: string): string {
+  const words = cleanClubName(name)
+    .split(/[\s-]+/)
+    .filter((word) => /[\p{L}\d]/u.test(word) && !INITIALS_SKIP.has(crestKey(word)))
+  if (words.length === 0) return name.trim().slice(0, 2).toUpperCase()
+  if (words.length === 1) return words[0].slice(0, 2).toUpperCase()
+  return (words[0][0] + words[1][0]).toUpperCase()
 }
 
 export function competitionLabel(competition: string): string {

@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from 'react'
-import { crestKey, crestSearchNames, knownCrest } from '../data/crests'
+import { cleanClubName, crestKey, crestSearchNames, knownCrest } from '../data/crests'
 import type { Sport } from '../types'
 import { sportsDbGet } from './sportsDbClient'
 
@@ -17,7 +17,12 @@ export type CrestState =
   | { status: 'pending' }
   | { status: 'idle' }
 
-const STORAGE_KEY = 'pronosticador-pro:crests:v1'
+/*
+ * v2: búsqueda con variantes de nombre. Los escudos encontrados en v1 se
+ * conservan; los "sin escudo" de v1 se descartan para volver a intentarlo.
+ */
+const STORAGE_KEY = 'pronosticador-pro:crests:v2'
+const LEGACY_STORAGE_KEY = 'pronosticador-pro:crests:v1'
 const FOUND_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const MISSING_TTL_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -48,10 +53,22 @@ function readStored(): Record<string, StoredCrest> {
   if (stored) return stored
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY)
-    const parsed: unknown = raw ? JSON.parse(raw) : {}
-    stored = parsed && typeof parsed === 'object' ? (parsed as Record<string, StoredCrest>) : {}
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw)
+      stored = parsed && typeof parsed === 'object' ? (parsed as Record<string, StoredCrest>) : {}
+    } else {
+      const legacy: unknown = JSON.parse(window.localStorage.getItem(LEGACY_STORAGE_KEY) ?? '{}')
+      stored = {}
+      if (legacy && typeof legacy === 'object') {
+        for (const [key, value] of Object.entries(legacy as Record<string, StoredCrest>)) {
+          if (value?.url) stored[key] = value
+        }
+      }
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stored))
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY)
+    }
   } catch {
-    stored = {}
+    stored = stored ?? {}
   }
   return stored
 }
@@ -77,15 +94,16 @@ function sizedUrl(url: string): string {
     : url
 }
 
-function normalize(value: string): string {
-  return crestKey(value)
+/** Forma de comparación: sin acentos, signos ni sufijos como "CF" o "FC". */
+function comparable(value: string): string {
+  return crestKey(cleanClubName(value))
 }
 
 function pickTeam(payload: unknown, sport: Sport, names: string[]): string | null {
   if (!payload || typeof payload !== 'object') return null
   const teams = (payload as { teams?: unknown }).teams
   if (!Array.isArray(teams)) return null
-  const wanted = new Set(names.map(normalize))
+  const wanted = new Set(names.flatMap((name) => [crestKey(name), comparable(name)]))
 
   for (const team of teams) {
     if (!team || typeof team !== 'object') continue
@@ -96,14 +114,16 @@ function pickTeam(payload: unknown, sport: Sport, names: string[]): string | nul
     const aliases = [
       String(record.strTeam ?? ''),
       ...String(record.strTeamAlternate ?? '').split(','),
-    ].map(normalize)
+    ].flatMap((alias) => [crestKey(alias), comparable(alias)])
     if (aliases.some((alias) => alias && wanted.has(alias))) return badge
   }
   return null
 }
 
 async function search(key: string, name: string, sport: Sport) {
-  const names = [...new Set([...crestSearchNames(name), name])]
+  // Variantes: alias conocidos, nombre original y nombre sin "CF", "FC"…
+  // El escudo hallado se guarda bajo el nombre original del partido.
+  const names = crestSearchNames(name)
   let url: string | null = null
   let unavailable = false
 
