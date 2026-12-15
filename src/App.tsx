@@ -15,7 +15,7 @@ import { PerformanceBar } from './components/PerformanceBar'
 import { RiskSection } from './components/RiskSection'
 import { exampleSelections as fallbackSelections } from './data/builderSelections'
 import { mockParleys } from './data/mockParleys'
-import { fetchFinalScores } from './services/matchCenterService'
+import { fetchLegStates, type LegMatchState } from './services/matchCenterService'
 import {
   loadSportsData,
   type SportsDataSnapshot,
@@ -31,6 +31,7 @@ import { formatCurrency } from './utils/format'
 import { countByRisk, filterParleys, groupByRisk } from './utils/parley'
 import { calculateParleyPayout } from './utils/parleyCalculator'
 import { evaluateParley, isSettleableLeg } from './utils/parleySettlement'
+import { RefreshIcon } from './components/icons'
 
 const STAKE_STORAGE_KEY = 'pronosticador-pro:stake'
 const CUSTOM_PARLEYS_STORAGE_KEY = 'pronosticador-pro:custom-parleys'
@@ -42,6 +43,16 @@ const MANUAL_RESULTS_STORAGE_KEY = 'pronosticador-pro:results-manual'
  * Odds API solo se usa en ligas sin ESPN y con caché de 20 min.
  */
 const SETTLEMENT_INTERVAL_MS = 2 * 60 * 1000
+/** Con alguna pata en juego, su estado se refresca cada 30 s (ESPN, gratis). */
+const LIVE_LEGS_POLL_MS = 30 * 1000
+
+const timeFormatter = new Intl.DateTimeFormat('es-CO', {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'America/Bogota',
+})
 const DEFAULT_STAKE = '20000'
 const DEFAULT_FILTERS: ParleyFilters = { sport: 'todos', risk: 'todos', query: '' }
 
@@ -144,6 +155,9 @@ function App() {
   )
   const [manualResultIds, setManualResultIds] = useState<string[]>(readManualResultIds)
   const [settlementTick, setSettlementTick] = useState(0)
+  const [legStates, setLegStates] = useState<ReadonlyMap<string, LegMatchState>>(() => new Map())
+  const [reevaluating, setReevaluating] = useState(false)
+  const [reevaluationNote, setReevaluationNote] = useState<string | null>(null)
   const [sportsData, setSportsData] = useState<SportsDataSnapshot | null>(null)
   const [loadingSportsData, setLoadingSportsData] = useState(true)
   const [dataVersion, setDataVersion] = useState(0)
@@ -226,10 +240,16 @@ function App() {
   }
 
   function handleResultChange(parley: Parley, status: ParleyResultStatus) {
-    // Un cambio manual manda: la liquidación automática ya no toca este parley.
+    // Ganado/Perdido a mano bloquean la liquidación automática de este parley.
+    // Volver a "Pendiente" lo desbloquea: se vuelve a evaluar con los resultados.
     setManualResultIds((current) =>
-      current.includes(parley.id) ? current : [...current, parley.id],
+      status === 'pendiente'
+        ? current.filter((id) => id !== parley.id)
+        : current.includes(parley.id)
+          ? current
+          : [...current, parley.id],
     )
+    if (status === 'pendiente') setSettlementTick((value) => value + 1)
     setResults((current) => {
       if (status === 'pendiente') {
         if (!(parley.id in current)) return current
@@ -317,60 +337,64 @@ function App() {
   }, [manualResultIds])
 
   // Valores actuales para la liquidación automática (async) sin relanzarla.
-  const settlementState = useRef({ results, manualResultIds, stake })
+  const settlementState = useRef({ results, manualResultIds, stake, parleys: allParleys })
   useEffect(() => {
-    settlementState.current = { results, manualResultIds, stake }
-  }, [results, manualResultIds, stake])
+    settlementState.current = { results, manualResultIds, stake, parleys: allParleys }
+  }, [results, manualResultIds, stake, allParleys])
+  const settlementRun = useRef(0)
 
-  // Liquidación automática con marcadores finales confirmados.
-  useEffect(() => {
-    const { results: currentResults, manualResultIds: manualIds } = settlementState.current
-    const candidates = allParleys.filter(
-      (parley) =>
-        !manualIds.includes(parley.id) &&
-        !(parley.id in currentResults) &&
-        parley.legs.some(isSettleableLeg),
-    )
-    if (candidates.length === 0) return
+  /**
+   * Sincroniza el estado de cada pata con los marcadores y liquida los
+   * parleys con resultados finales confirmados. Devuelve cuántos liquidó.
+   */
+  const runSettlement = useCallback(async (force: boolean): Promise<number | null> => {
+    const runId = ++settlementRun.current
+    const { parleys } = settlementState.current
+    const legs = parleys.flatMap((parley) => parley.legs.filter(isSettleableLeg))
+    if (legs.length === 0) return 0
 
-    let active = true
-    fetchFinalScores(candidates.flatMap((parley) => parley.legs))
-      .then((scores) => {
-        if (!active || scores.size === 0) return
-        const latest = settlementState.current
-        const updates: Record<string, ParleyResultRecord> = {}
-        for (const parley of candidates) {
-          if (latest.manualResultIds.includes(parley.id) || parley.id in latest.results) continue
-          const settlement = evaluateParley(parley.legs, scores)
-          if (settlement.status === 'pendiente') continue
-          const payout = calculateParleyPayout(parley.legs, latest.stake)
-          const won = settlement.status === 'ganado'
-          updates[parley.id] = {
-            status: settlement.status,
-            stake: payout.stake,
-            payout: won ? payout.payout : 0,
-            profit: won ? payout.profit : -payout.stake,
-            updatedAt: new Date().toISOString(),
-            origen: 'auto',
-            detalle: settlement.detail,
-          }
-        }
-        if (Object.keys(updates).length === 0) return
-        setResults((current) => {
-          const next = { ...current }
-          for (const [id, record] of Object.entries(updates)) {
-            if (!(id in next)) next[id] = record
-          }
-          return next
-        })
-      })
-      .catch(() => {
-        // Sin resultados: los parleys siguen pendientes.
-      })
-    return () => {
-      active = false
+    const { states, finals } = await fetchLegStates(legs, { force })
+    if (runId !== settlementRun.current) return null
+    setLegStates(states)
+
+    const latest = settlementState.current
+    const updates: Record<string, ParleyResultRecord> = {}
+    for (const parley of latest.parleys) {
+      if (latest.manualResultIds.includes(parley.id) || parley.id in latest.results) continue
+      if (!parley.legs.some(isSettleableLeg)) continue
+      const settlement = evaluateParley(parley.legs, finals)
+      if (settlement.status === 'pendiente') continue
+      const payout = calculateParleyPayout(parley.legs, latest.stake)
+      const won = settlement.status === 'ganado'
+      updates[parley.id] = {
+        status: settlement.status,
+        stake: payout.stake,
+        payout: won ? payout.payout : 0,
+        profit: won ? payout.profit : -payout.stake,
+        updatedAt: new Date().toISOString(),
+        origen: 'auto',
+        detalle: settlement.detail,
+      }
     }
-  }, [allParleys, settlementTick])
+    const count = Object.keys(updates).length
+    if (count > 0) {
+      setResults((current) => {
+        const next = { ...current }
+        for (const [id, record] of Object.entries(updates)) {
+          if (!(id in next)) next[id] = record
+        }
+        return next
+      })
+    }
+    return count
+  }, [])
+
+  // Al cargar, al cambiar los parleys y en cada refresco de marcadores.
+  useEffect(() => {
+    runSettlement(false).catch(() => {
+      // Sin resultados: los parleys siguen pendientes.
+    })
+  }, [allParleys, settlementTick, runSettlement])
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -378,6 +402,38 @@ function App() {
     }, SETTLEMENT_INTERVAL_MS)
     return () => window.clearInterval(timer)
   }, [])
+
+  // Patas en juego: su estado se refresca cada 30 s.
+  const hasLiveLegs = useMemo(
+    () => [...legStates.values()].some((state) => state.status === 'live'),
+    [legStates],
+  )
+  useEffect(() => {
+    if (!hasLiveLegs) return
+    const timer = window.setTimeout(() => {
+      if (document.visibilityState === 'visible') setSettlementTick((value) => value + 1)
+    }, LIVE_LEGS_POLL_MS)
+    return () => window.clearTimeout(timer)
+  }, [hasLiveLegs, legStates])
+
+  async function reevaluateNow() {
+    setReevaluating(true)
+    try {
+      const count = await runSettlement(true)
+      const time = timeFormatter.format(new Date())
+      setReevaluationNote(
+        count === null
+          ? null
+          : count > 0
+            ? `${time} · ${count} ${count === 1 ? 'parley liquidado' : 'parleys liquidados'}`
+            : `${time} · sin cambios`,
+      )
+    } catch {
+      setReevaluationNote('No se pudieron consultar los marcadores')
+    } finally {
+      setReevaluating(false)
+    }
+  }
 
   const autoNotes = useMemo(() => {
     const notes: Record<string, string> = {}
@@ -464,7 +520,23 @@ function App() {
               </span>{' '}
               {filteredParleys.length === 1 ? 'parley encontrado' : 'parleys encontrados'}
             </p>
-            <div className="flex items-center gap-3 text-[11px] text-slate-400">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-[11px] text-slate-400">
+              <button
+                type="button"
+                onClick={reevaluateNow}
+                disabled={reevaluating}
+                title="Consulta ahora los marcadores y liquida los parleys con resultados finales"
+                className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-line px-2.5 text-[11.5px] font-semibold text-slate-200 transition hover:border-white/25 hover:text-white focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none disabled:opacity-60"
+              >
+                <RefreshIcon className={`h-3.5 w-3.5 ${reevaluating ? 'animate-spin' : ''}`} />
+                Reevaluar parleys ahora
+              </button>
+              {reevaluationNote ? (
+                <span aria-live="polite" className="text-slate-400">
+                  {reevaluationNote}
+                </span>
+              ) : null}
+              <span className="h-3 w-px bg-line" aria-hidden="true" />
               <span>
                 {stake > 0
                   ? `Monto base: ${formatCurrency(stake)} COP`
@@ -487,6 +559,7 @@ function App() {
                   stake={stake}
                   results={resultStatuses}
                   autoNotes={autoNotes}
+                  legStates={legStates}
                   onResultChange={handleResultChange}
                 />
               ))

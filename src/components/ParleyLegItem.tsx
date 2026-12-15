@@ -1,5 +1,8 @@
+import type { LegMatchState } from '../services/matchCenterService'
 import type { FormResult, ParleyLeg } from '../types'
 import { formatOdds, formatProbability } from '../utils/format'
+import { formatKickoff, parseEvent } from '../utils/matches'
+import { evaluateLeg, sameTeamName } from '../utils/parleySettlement'
 import { SPORTS_META } from '../utils/parley'
 import { impliedProbability } from '../utils/parleyCalculator'
 import { ChevronDownIcon, SportIcon } from './icons'
@@ -8,6 +11,8 @@ import { LegCrest } from './TeamCrest'
 interface ParleyLegItemProps {
   leg: ParleyLeg
   index: number
+  /** Estado actual del partido según los marcadores sincronizados. */
+  matchState?: LegMatchState | null
 }
 
 const FORM_CLASS: Record<FormResult, string> = {
@@ -35,7 +40,71 @@ function MetricRow({ label, value }: { label: string; value: string }) {
   )
 }
 
-export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
+/** Marcador en el orden del partido de la pata ("Local vs Visitante"). */
+function scoreInEventOrder(leg: ParleyLeg, state: LegMatchState): string | null {
+  if (state.homeScore === null || state.awayScore === null) return null
+  const sides = parseEvent(leg.event)
+  const swapped = sides ? sameTeamName(state.home, sides.away) && sameTeamName(state.away, sides.home) : false
+  return swapped ? `${state.awayScore}-${state.homeScore}` : `${state.homeScore}-${state.awayScore}`
+}
+
+/**
+ * Estado del partido de la pata: Próximo / En vivo / Finalizado (con marcador
+ * y si la pata se cumplió). Los datos de respaldo no tienen partido real.
+ */
+function MatchStatusBadge({ leg, state }: { leg: ParleyLeg; state: LegMatchState | null }) {
+  if (!leg.inicio) return null
+  const score = state ? scoreInEventOrder(leg, state) : null
+  const base = 'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10.5px] font-semibold whitespace-nowrap'
+
+  if (!state || state.status === 'upcoming') {
+    return (
+      <span className={`${base} border-line/80 bg-white/[0.03] text-slate-300`}>
+        Próximo · {formatKickoff(leg.inicio)}
+      </span>
+    )
+  }
+  if (state.status === 'live') {
+    return (
+      <span className={`${base} border-rose-400/30 bg-rose-400/10 text-rose-200`} title={`Fuente: ${state.source}`}>
+        <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-hidden="true" />
+        En vivo{state.detail ? ` · ${state.detail}` : ''}
+        {score ? <span className="font-mono">· {score}</span> : null}
+      </span>
+    )
+  }
+  if (state.status === 'finished') {
+    const outcome = evaluateLeg(leg, score && state.homeScore !== null && state.awayScore !== null
+      ? { home: state.home, away: state.away, homeScore: state.homeScore, awayScore: state.awayScore, source: state.source }
+      : null)
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1">
+        <span className={`${base} border-slate-400/25 bg-slate-400/10 text-slate-200`} title={`Fuente: ${state.source}`}>
+          Finalizado{score ? <span className="font-mono">· {score}</span> : null}
+        </span>
+        {outcome.status === 'won' ? (
+          <span className={`${base} border-emerald-400/30 bg-emerald-400/10 text-emerald-300`}>✓ Cumplida</span>
+        ) : outcome.status === 'lost' ? (
+          <span className={`${base} border-rose-400/30 bg-rose-400/10 text-rose-300`}>✗ Fallada</span>
+        ) : (
+          <span className={`${base} border-line/80 bg-white/[0.03] text-slate-400`} title={outcome.reason}>
+            Sin evaluar
+          </span>
+        )}
+      </span>
+    )
+  }
+  if (state.status === 'postponed') {
+    return <span className={`${base} border-amber-400/30 bg-amber-400/10 text-amber-200`}>Aplazado</span>
+  }
+  return (
+    <span className={`${base} border-line/80 bg-white/[0.03] text-slate-400`} title="Ningún feed confirma el estado de este partido">
+      Sin confirmar · {formatKickoff(leg.inicio)}
+    </span>
+  )
+}
+
+export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemProps) {
   const sport = SPORTS_META[leg.sport]
   const research = leg.investigacion
   const consensus = leg.consenso ?? null
@@ -78,11 +147,17 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
                     ? 'border-amber-400/25 bg-amber-400/10 text-amber-200'
                     : 'border-line/80 bg-white/[0.03] text-slate-400'
               }`}
-              title={`Fuente: ${leg.fuenteDato}`}
+              title={`Origen de la cuota: ${leg.fuenteDato}`}
             >
-              {leg.esDatoReal ? 'En vivo' : leg.cuotaManual ? 'Cuota manual' : 'Respaldo'}
+              {leg.esDatoReal ? 'Cuota real' : leg.cuotaManual ? 'Cuota manual' : 'Respaldo'}
             </span>
           </div>
+
+          {leg.inicio ? (
+            <div className="mt-1">
+              <MatchStatusBadge leg={leg} state={matchState} />
+            </div>
+          ) : null}
 
           <p className="mt-1 text-[11.5px] leading-snug text-slate-300">{leg.selection}</p>
 

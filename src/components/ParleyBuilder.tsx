@@ -364,7 +364,7 @@ export function ParleyBuilder({
                                       : 'border-line/80 bg-white/[0.03] text-slate-400'
                                   }`}
                                 >
-                                  {selection.esDatoReal ? 'En vivo' : 'Respaldo'}
+                                  {selection.esDatoReal ? 'Cuota real' : 'Respaldo'}
                                 </span>
                               </span>
                             </span>

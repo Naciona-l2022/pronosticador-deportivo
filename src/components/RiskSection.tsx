@@ -1,3 +1,4 @@
+import type { LegMatchState } from '../services/matchCenterService'
 import type { Parley, ParleyResultStatus, RiskLevel } from '../types'
 import { RISK_META } from '../utils/parley'
 import { ParleyCard } from './ParleyCard'
@@ -9,6 +10,8 @@ interface RiskSectionProps {
   results: Record<string, ParleyResultStatus>
   /** Detalle de los parleys liquidados automáticamente con resultados finales. */
   autoNotes: Record<string, string>
+  /** Estado de los partidos de las patas (legMatchKey → estado). */
+  legStates: ReadonlyMap<string, LegMatchState>
   onResultChange: (parley: Parley, status: ParleyResultStatus) => void
 }
 
@@ -18,6 +21,7 @@ export function RiskSection({
   stake,
   results,
   autoNotes,
+  legStates,
   onResultChange,
 }: RiskSectionProps) {
   const meta = RISK_META[level]
@@ -57,6 +61,7 @@ export function RiskSection({
             stake={stake}
             resultStatus={results[parley.id] ?? 'pendiente'}
             autoNote={autoNotes[parley.id]}
+            legStates={legStates}
             onResultChange={(status) => onResultChange(parley, status)}
           />
         ))}

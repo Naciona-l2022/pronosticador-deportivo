@@ -12,6 +12,8 @@ import {
   combinedImpliedProbability,
 } from '../utils/parleyCalculator'
 import { ConfidenceMeter } from './ConfidenceMeter'
+import type { LegMatchState } from '../services/matchCenterService'
+import { legMatchKey } from '../utils/parleySettlement'
 import { ParleyLegItem } from './ParleyLegItem'
 import { ResultControl } from './ResultControl'
 import { RiskBadge } from './RiskBadge'
@@ -23,6 +25,7 @@ interface ParleyCardProps {
   resultStatus: ParleyResultStatus
   /** Presente si el estado se detectó automáticamente con resultados finalizados. */
   autoNote?: string
+  legStates: ReadonlyMap<string, LegMatchState>
   onResultChange: (status: ParleyResultStatus) => void
 }
 
@@ -44,6 +47,7 @@ export function ParleyCard({
   stake,
   resultStatus,
   autoNote,
+  legStates,
   onResultChange,
 }: ParleyCardProps) {
   const { totalOdds, riskLevel: risk } = calculateParley(parley.legs)
@@ -56,7 +60,7 @@ export function ParleyCard({
   const source =
     liveLegs === parley.legs.length
       ? {
-          label: 'En vivo',
+          label: 'Cuotas reales',
           title: 'Todas las cuotas vienen de la API deportiva',
           className: 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300',
         }
@@ -73,8 +77,8 @@ export function ParleyCard({
             className: 'border-line bg-white/[0.04] text-slate-400',
           }
         : {
-            label: `Mixto · ${liveLegs}/${parley.legs.length} en vivo`,
-            title: 'Combina cuotas en vivo, de respaldo o escritas por ti',
+            label: `Mixto · ${liveLegs}/${parley.legs.length} cuota real`,
+            title: 'Combina cuotas reales de la API, de respaldo o escritas por ti',
             className: 'border-sky-400/30 bg-sky-400/10 text-sky-300',
           }
 
@@ -138,7 +142,7 @@ export function ParleyCard({
               Origen de las patas
             </p>
             <p className="mt-0.5 font-mono text-[11.5px] font-semibold">
-              <span className="text-emerald-300">{liveLegs} en vivo</span>
+              <span className="text-emerald-300">{liveLegs} cuota real</span>
               <span className="text-slate-500"> · </span>
               <span className="text-slate-300">{fallbackLegs} respaldo</span>
               {manualLegs > 0 ? (
@@ -255,7 +259,12 @@ export function ParleyCard({
           </div>
           <ul className="mt-2 divide-y divide-line/60 overflow-hidden rounded-xl border border-line/70 bg-base/30">
             {parley.legs.map((leg, index) => (
-              <ParleyLegItem key={leg.id} leg={leg} index={index} />
+              <ParleyLegItem
+                key={leg.id}
+                leg={leg}
+                index={index}
+                matchState={legStates.get(legMatchKey(leg) ?? '') ?? null}
+              />
             ))}
           </ul>
         </div>

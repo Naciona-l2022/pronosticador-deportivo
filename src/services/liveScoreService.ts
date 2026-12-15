@@ -59,6 +59,38 @@ const ESPN_PATHS: Record<string, string> = {
   'tsdb:4387': 'basketball/nba',
 }
 
+/**
+ * Nombre de competición (título de The Odds API o nombre del centro) → clave
+ * de liga. Sirve para patas guardadas antes de que existiera `ligaKey`.
+ */
+const COMPETITION_KEYS: [RegExp, string][] = [
+  [/^nba$/i, 'basketball_nba'],
+  [/euroleague/i, 'basketball_euroleague'],
+  [/^(epl|premier league|english premier league)$/i, 'soccer_epl'],
+  [/^la ?liga( - spain)?$/i, 'soccer_spain_la_liga'],
+  [/^serie a( - italy)?$/i, 'soccer_italy_serie_a'],
+  [/^bundesliga( - germany)?$/i, 'soccer_germany_bundesliga'],
+  [/^ligue 1( - france)?$/i, 'soccer_france_ligue_one'],
+  [/champions league$/i, 'soccer_uefa_champs_league'],
+  [/^(uefa )?europa league$/i, 'soccer_uefa_europa_league'],
+  [/conference league$/i, 'soccer_uefa_europa_conference_league'],
+  [/nations league$/i, 'soccer_uefa_nations_league'],
+  [/^copa del rey$/i, 'soccer_spain_copa_del_rey'],
+  [/^coppa italia$/i, 'soccer_italy_coppa_italia'],
+  [/^dfb-?pokal$/i, 'soccer_germany_dfb_pokal'],
+  [/^coupe de france$/i, 'soccer_france_coupe_de_france'],
+  [/^efl cup$/i, 'soccer_england_efl_cup'],
+  [/^primeira liga( - portugal)?$/i, 'soccer_portugal_primeira_liga'],
+  [/eredivisie$/i, 'soccer_netherlands_eredivisie'],
+  [/^championship$/i, 'soccer_efl_champ'],
+  [/^mls$/i, 'soccer_usa_mls'],
+]
+
+export function inferLeagueKey(competition: string): string | null {
+  const name = competition.trim()
+  return COMPETITION_KEYS.find(([pattern]) => pattern.test(name))?.[1] ?? null
+}
+
 export function hasLiveFeed(leagueKey: string | undefined | null): boolean {
   return Boolean(leagueKey && ESPN_PATHS[leagueKey])
 }
