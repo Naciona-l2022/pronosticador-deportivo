@@ -1368,6 +1368,27 @@ export interface LegStatesResult {
   finals: Map<string, FinalScore>
 }
 
+/** Un marcador final confirmado manda sobre cualquier otro estado. */
+function markFinished(
+  list: PendingLeg[],
+  states: Map<string, LegMatchState>,
+  finals: Map<string, FinalScore>,
+) {
+  for (const item of list) {
+    const final = finals.get(item.key)
+    if (!final) continue
+    states.set(item.key, {
+      status: 'finished',
+      home: final.home,
+      away: final.away,
+      homeScore: final.homeScore,
+      awayScore: final.awayScore,
+      detail: null,
+      source: final.source,
+    })
+  }
+}
+
 /**
  * Estado actual (próximo, en juego, finalizado) y marcadores finales de los
  * partidos de las patas. ESPN primero (gratis); para resultados finales que
@@ -1376,7 +1397,11 @@ export interface LegStatesResult {
  */
 export async function fetchLegStates(
   legs: ParleyLeg[],
-  options: { force?: boolean } = {},
+  options: {
+    force?: boolean
+    /** Resultados parciales (fase rápida ESPN) antes de los respaldos lentos. */
+    onProgress?: (partial: LegStatesResult) => void
+  } = {},
 ): Promise<LegStatesResult> {
   const now = Date.now()
   const states = new Map<string, LegMatchState>()
@@ -1414,6 +1439,8 @@ export async function fetchLegStates(
 
   const list = [...pending.values()]
   await espnStates(list, states, finals, options.force === true)
+  markFinished(list, states, finals)
+  options.onProgress?.({ states: new Map(states), finals: new Map(finals) })
 
   // Resultados finales que ESPN no dio: solo partidos que ya debieron terminar
   // y con mercados que se deciden por marcador.
@@ -1427,29 +1454,18 @@ export async function fetchLegStates(
   await oddsFinals(needFinals, finals)
   await sportsDbFinals(needFinals, finals)
 
+  markFinished(list, states, finals)
   for (const item of list) {
-    const final = finals.get(item.key)
-    if (final) {
-      states.set(item.key, {
-        status: 'finished',
-        home: final.home,
-        away: final.away,
-        homeScore: final.homeScore,
-        awayScore: final.awayScore,
-        detail: null,
-        source: final.source,
-      })
-    } else if (!states.has(item.key)) {
-      states.set(item.key, {
-        status: 'unknown',
-        home: item.home,
-        away: item.away,
-        homeScore: null,
-        awayScore: null,
-        detail: null,
-        source: 'Sin feed',
-      })
-    }
+    if (states.has(item.key)) continue
+    states.set(item.key, {
+      status: 'unknown',
+      home: item.home,
+      away: item.away,
+      homeScore: null,
+      awayScore: null,
+      detail: null,
+      source: 'Sin feed',
+    })
   }
   return { states, finals }
 }

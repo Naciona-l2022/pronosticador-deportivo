@@ -30,7 +30,7 @@ import type {
 import { formatCurrency } from './utils/format'
 import { countByRisk, filterParleys, groupByRisk } from './utils/parley'
 import { calculateParleyPayout } from './utils/parleyCalculator'
-import { evaluateParley, isSettleableLeg } from './utils/parleySettlement'
+import { evaluateParley, isSettleableLeg, type FinalScore } from './utils/parleySettlement'
 import { RefreshIcon } from './components/icons'
 
 const STAKE_STORAGE_KEY = 'pronosticador-pro:stake'
@@ -136,14 +136,6 @@ function readStoredResults(): Record<string, ParleyResultRecord> {
   } catch {
     return {}
   }
-}
-
-/**
- * Un parley está bloqueado para la liquidación automática solo si el usuario
- * lo cerró a mano como Ganado o Perdido. Pendiente = automático.
- */
-function isManuallyClosed(record: ParleyResultRecord | undefined): boolean {
-  return record !== undefined && record.origen !== 'auto'
 }
 
 function clearLegacyManualLocks() {
@@ -332,54 +324,102 @@ function App() {
   useEffect(() => {
     settlementState.current = { results, stake, parleys: allParleys }
   }, [results, stake, allParleys])
-  const settlementRun = useRef(0)
+  const settlementInFlight = useRef<Promise<number> | null>(null)
+  const settlementRerun = useRef(false)
 
   /**
-   * Sincroniza el estado de cada pata con los marcadores y liquida los
-   * parleys con resultados finales confirmados. Devuelve cuántos liquidó.
+   * Aplica estados y resultados finales. Es monótono: nunca descarta un
+   * marcador final (aunque venga de una consulta anterior) ni pisa un parley
+   * ya liquidado o cerrado a mano. Devuelve cuántos parleys liquidó.
    */
-  const runSettlement = useCallback(async (force: boolean): Promise<number | null> => {
-    const runId = ++settlementRun.current
-    const { parleys } = settlementState.current
-    const legs = parleys.flatMap((parley) => parley.legs.filter(isSettleableLeg))
-    if (legs.length === 0) return 0
-
-    const { states, finals } = await fetchLegStates(legs, { force })
-    if (runId !== settlementRun.current) return null
-    setLegStates(states)
-
-    const latest = settlementState.current
-    const updates: Record<string, ParleyResultRecord> = {}
-    for (const parley of latest.parleys) {
-      // Cierre manual (Ganado/Perdido) o ya liquidado: no se toca.
-      if (isManuallyClosed(latest.results[parley.id]) || parley.id in latest.results) continue
-      if (!parley.legs.some(isSettleableLeg)) continue
-      const settlement = evaluateParley(parley.legs, finals)
-      if (settlement.status === 'pendiente') continue
-      const payout = calculateParleyPayout(parley.legs, latest.stake)
-      const won = settlement.status === 'ganado'
-      updates[parley.id] = {
-        status: settlement.status,
-        stake: payout.stake,
-        payout: won ? payout.payout : 0,
-        profit: won ? payout.profit : -payout.stake,
-        updatedAt: new Date().toISOString(),
-        origen: 'auto',
-        detalle: settlement.detail,
-      }
-    }
-    const count = Object.keys(updates).length
-    if (count > 0) {
-      setResults((current) => {
-        const next = { ...current }
-        for (const [id, record] of Object.entries(updates)) {
-          if (!(id in next)) next[id] = record
+  const applySettlement = useCallback(
+    (states: ReadonlyMap<string, LegMatchState>, finals: ReadonlyMap<string, FinalScore>): number => {
+      setLegStates((current) => {
+        const next = new Map(current)
+        for (const [key, state] of states) {
+          if (current.get(key)?.status === 'finished' && state.status !== 'finished') continue
+          next.set(key, state)
         }
         return next
       })
-    }
-    return count
-  }, [])
+
+      const latest = settlementState.current
+      const updates: Record<string, ParleyResultRecord> = {}
+      for (const parley of latest.parleys) {
+        // Ya liquidado o cerrado a mano (Ganado/Perdido): no se toca.
+        if (parley.id in latest.results) continue
+        if (!parley.legs.some(isSettleableLeg)) continue
+        const settlement = evaluateParley(parley.legs, finals)
+        if (settlement.status === 'pendiente') continue
+        const payout = calculateParleyPayout(parley.legs, latest.stake)
+        const won = settlement.status === 'ganado'
+        updates[parley.id] = {
+          status: settlement.status,
+          stake: payout.stake,
+          payout: won ? payout.payout : 0,
+          profit: won ? payout.profit : -payout.stake,
+          updatedAt: new Date().toISOString(),
+          origen: 'auto',
+          detalle: settlement.detail,
+        }
+      }
+      const count = Object.keys(updates).length
+      if (count > 0) {
+        // Se marca de inmediato para que otra pasada no lo cuente dos veces.
+        latest.results = { ...latest.results, ...updates }
+        setResults((current) => {
+          const next = { ...current }
+          for (const [id, record] of Object.entries(updates)) {
+            if (!(id in next)) next[id] = record
+          }
+          return next
+        })
+      }
+      return count
+    },
+    [],
+  )
+
+  /**
+   * Sincroniza el estado de cada pata con los marcadores y liquida los
+   * parleys con resultados finales confirmados. Los resultados de ESPN se
+   * aplican apenas llegan (sin esperar a los respaldos lentos) y las pasadas
+   * se encadenan en vez de descartarse. Devuelve cuántos parleys liquidó.
+   */
+  const runSettlement = useCallback(
+    async (force: boolean): Promise<number> => {
+      if (settlementInFlight.current && !force) {
+        settlementRerun.current = true
+        return settlementInFlight.current
+      }
+      const run = (async () => {
+        let count = 0
+        do {
+          settlementRerun.current = false
+          const legs = settlementState.current.parleys.flatMap((parley) =>
+            parley.legs.filter(isSettleableLeg),
+          )
+          if (legs.length === 0) break
+          const { states, finals } = await fetchLegStates(legs, {
+            force,
+            onProgress: (partial) => {
+              count += applySettlement(partial.states, partial.finals)
+            },
+          })
+          count += applySettlement(states, finals)
+          force = false
+        } while (settlementRerun.current)
+        return count
+      })()
+      settlementInFlight.current = run
+      try {
+        return await run
+      } finally {
+        if (settlementInFlight.current === run) settlementInFlight.current = null
+      }
+    },
+    [applySettlement],
+  )
 
   // Al cargar, al cambiar los parleys y en cada refresco de marcadores.
   useEffect(() => {
@@ -414,9 +454,7 @@ function App() {
       const count = await runSettlement(true)
       const time = timeFormatter.format(new Date())
       setReevaluationNote(
-        count === null
-          ? null
-          : count > 0
+        count > 0
             ? `${time} · ${count} ${count === 1 ? 'parley liquidado' : 'parleys liquidados'}`
             : `${time} · sin cambios`,
       )
