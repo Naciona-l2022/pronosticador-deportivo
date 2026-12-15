@@ -31,6 +31,7 @@ import {
 } from '../utils/week'
 import { CheckIcon, ChevronDownIcon, PlusIcon, RefreshIcon, SportIcon } from './icons'
 import type { TicketLegRef } from './ParleyBuilder'
+import { agendaManualLeg } from '../utils/agendaLegs'
 import { CompetitionBadge, TeamCrest } from './TeamCrest'
 
 interface MatchCenterProps {
@@ -128,33 +129,6 @@ function selectionsForMatch(match: CenterMatch, selections: ParleyLeg[]): Parley
     const sides = parseEvent(selection.event)
     return Boolean(sides && sameTeam(sides.home, match.home) && sameTeam(sides.away, match.away))
   })
-}
-
-/** Pata sin cuota: el usuario la escribe en el constructor (no se inventa). */
-function manualLeg(match: CenterMatch, side: 'home' | 'away'): ParleyLeg {
-  const team = side === 'home' ? match.home : match.away
-  return {
-    id: `centro-${match.id}-${side}`,
-    sport: match.sport,
-    competition: match.leagueName,
-    event: `${match.home} vs ${match.away}`,
-    market: 'Gana',
-    line: 'ML',
-    selection: team,
-    odds: 0,
-    investigacion: null,
-    inicio: match.start,
-    eventoId: match.id.startsWith('odds:') ? match.id.slice(5) : undefined,
-    ligaKey: match.leagueKey,
-    escudos: {
-      local: match.homeBadge ?? undefined,
-      visitante: match.awayBadge ?? undefined,
-    },
-    consenso: null,
-    esDatoReal: false,
-    fuenteDato: 'Cuota manual',
-    cuotaManual: true,
-  }
 }
 
 function chipLabel(leg: ParleyLeg): string {
@@ -367,7 +341,7 @@ function MatchRow({
   const awayWins = finished && (match.awayScore as number) > (match.homeScore as number)
   const canBet = match.status === 'upcoming'
   const linked = canBet ? selectionsForMatch(match, selections) : []
-  const options = linked.length > 0 ? linked : canBet ? [manualLeg(match, 'home'), manualLeg(match, 'away')] : []
+  const options = linked.length > 0 ? linked : canBet ? [agendaManualLeg(match, 'home'), agendaManualLeg(match, 'away')] : []
   const inTicket = options.filter((option) => ticketIds.has(option.id)).length
   const tag = SOURCE_TAG[match.source]
 

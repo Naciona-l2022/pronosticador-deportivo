@@ -8,8 +8,8 @@ import { sameTeamName } from './parleySettlement'
  * Mercado libre del constructor: cualquier mercado, equipo y línea sobre un
  * partido real de la ventana (hoy/mañana). Si la API tiene esa misma
  * selección se usa su cuota real; si no, la cuota la escribe el usuario.
- * Solo "Atajadas del Arquero" trae una cuota estimada de referencia, marcada
- * como estimada y editable. Nunca se inventan estadísticas ni jugadores.
+ * "Atajadas del Arquero" y "Tiro al Arco de Jugador" traen una cuota estimada
+ * de referencia, marcada como estimada y editable. Nunca se inventan estadísticas ni jugadores.
  */
 
 /** Partido base del mercado libre (datos reales tomados de la API). */
@@ -73,13 +73,13 @@ const MARKET_SPECS: Record<Market, MarketSpec> = {
 }
 
 /**
- * Cuota estimada de referencia para "Atajadas del Arquero" (la API no entrega
- * este mercado). Se muestra como estimada y el usuario la puede editar.
+ * Cuotas estimadas de referencia para mercados que la API no entrega
+ * (Atajadas del Arquero y Tiro al Arco de Jugador). Se muestran como
+ * estimadas y el usuario las puede editar; nunca pasan por cuota real.
  */
-export const ESTIMATED_SAVES_ODDS: Record<string, number> = {
-  '2+ atajadas': 1.3,
-  '3+ atajadas': 1.75,
-  '4+ atajadas': 2.5,
+export const ESTIMATED_ODDS: Partial<Record<Market, Record<string, number>>> = {
+  'Atajadas del Arquero': { '2+ atajadas': 1.3, '3+ atajadas': 1.75, '4+ atajadas': 2.5 },
+  'Tiro al Arco de Jugador': { '1+ tiros al arco': 1.45, '2+ tiros al arco': 2.6, '3+ tiros al arco': 4.5 },
 }
 
 /** Mercados de fútbol: todos. Baloncesto y tenis: solo ganador. */
@@ -147,8 +147,8 @@ function sameSelection(api: ParleyLeg, text: string, pick: FreeMarketPick): bool
 
 /**
  * Pata del mercado libre. Con la misma selección en la API devuelve la pata
- * real (cuota real). Si no, una pata de cuota manual: Atajadas trae una cuota
- * estimada editable; el resto queda sin cuota para que el usuario la escriba.
+ * real (cuota real). Si no, una pata de cuota manual: Atajadas y Tiro al Arco
+ * traen una cuota estimada editable; el resto queda sin cuota para escribirla.
  */
 export function buildFreeLeg(
   event: FreeMarketEvent,
@@ -165,7 +165,7 @@ export function buildFreeLeg(
   )
   if (real) return real
 
-  const estimate = pick.market === 'Atajadas del Arquero' ? ESTIMATED_SAVES_ODDS[pick.line] : undefined
+  const estimate = ESTIMATED_ODDS[pick.market]?.[pick.line]
   const base = event.template
   return {
     id: `libre-${normalizeText(`${event.key}-${pick.market}-${text}-${pick.line}`).replace(/[^a-z0-9]+/g, '-')}`,

@@ -40,7 +40,12 @@ export function FreeMarketPanel({ selections, team, selectedIds, onAdd }: FreeMa
 
   // Partido activo: el elegido, o el primero del equipo filtrado, o el primero.
   const teamEvent = team ? events.find((item) => item.home === team || item.away === team) : undefined
-  const current = events.find((item) => item.key === eventKey) ?? teamEvent ?? events[0]
+  // Sin elección, un partido de fútbol primero: es el que tiene todos los mercados.
+  const current =
+    events.find((item) => item.key === eventKey) ??
+    teamEvent ??
+    events.find((item) => item.sport === 'futbol') ??
+    events[0]
   if (!current) {
     return (
       <p className="rounded-lg border border-dashed border-white/10 bg-white/[0.02] px-2.5 py-2 text-[11px] text-slate-400">

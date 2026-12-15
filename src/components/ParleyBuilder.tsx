@@ -4,6 +4,8 @@ import { formatCurrency, formatOdds, formatSignedCurrency } from '../utils/forma
 import { RISK_FIT_SUFFIX, RISK_META, SPORTS_META, SPORT_ORDER, SUPPORTED_MARKETS, riskFitNote } from '../utils/parley'
 import { parseEvent } from '../utils/matches'
 import { FreeMarketPanel } from './FreeMarketPanel'
+import { useAgendaMatches } from '../hooks/useAgendaMatches'
+import { agendaWindowSelections } from '../utils/agendaLegs'
 import { assignRiskLevel, calculateParley, calculatePayout } from '../utils/parleyCalculator'
 import { SOUTH_AMERICA_ODDS_KEYS } from '../services/matchCenterService'
 import { upcomingWindowSelections, type WindowSelection } from '../utils/selectionWindow'
@@ -126,14 +128,31 @@ export function ParleyBuilder({
   // fechas elegida aquí (hoy y mañana, solo hoy o solo mañana).
   const visibleSports = useMemo<Sport[]>(() => (sport === 'todos' ? SPORT_ORDER : [sport]), [sport])
   const [dayWindow, setDayWindow] = useState<DayWindow>('ambos')
+  const [open, setOpen] = useState(false)
+  // Agenda real (ESPN / calendario) de hoy y mañana: se carga al abrir el
+  // constructor y completa los partidos que no tienen cuota de la API.
+  const agenda = useAgendaMatches(visibleSports, open)
+  const realWindow = useMemo(() => upcomingWindowSelections(selections), [selections])
+  const agendaWindow = useMemo(
+    () => agendaWindowSelections(agenda.matches, selections),
+    [agenda.matches, selections],
+  )
   const visibleSelections = useMemo(
     () =>
-      upcomingWindowSelections(selections).filter(
-        ({ selection }) =>
-          visibleSports.includes(selection.sport) && inDayWindow(selection, dayWindow),
-      ),
-    [selections, visibleSports, dayWindow],
+      [...realWindow, ...agendaWindow]
+        .filter(
+          ({ selection }) =>
+            visibleSports.includes(selection.sport) && inDayWindow(selection, dayWindow),
+        )
+        .sort(
+          (a, b) =>
+            Date.parse(a.selection.inicio as string) - Date.parse(b.selection.inicio as string) ||
+            a.selection.event.localeCompare(b.selection.event),
+        ),
+    [realWindow, agendaWindow, visibleSports, dayWindow],
   )
+  const realCount = visibleSelections.filter(({ selection }) => selection.esDatoReal).length
+  const agendaCount = visibleSelections.length - realCount
   // Filtros libres del listado: un mercado concreto y/o un equipo.
   const [marketFilter, setMarketFilter] = useState<Market | 'todos'>('todos')
   const [teamFilter, setTeamFilter] = useState('')
@@ -165,7 +184,6 @@ export function ParleyBuilder({
         : teamSelections.filter(({ selection }) => selection.market === marketFilter),
     [teamSelections, marketFilter],
   )
-  const [open, setOpen] = useState(false)
   const [legs, setLegs] = useState<BuilderLeg[]>(() =>
     initialBuilderLegs(visibleSelections),
   )
@@ -390,8 +408,17 @@ export function ParleyBuilder({
                 </p>
               </div>
               <p className="mt-0.5 text-[10.5px] text-slate-500">
-                Partidos reales · hora de Colombia · cuotas de la API
+                Partidos reales · hora de Colombia · {realCount} con cuota de la API
+                {agendaCount > 0 ? ` · ${agendaCount} de la agenda con cuota editable` : ''}
+                {agenda.loading ? ' · cargando agenda…' : ''}
               </p>
+              {realCount === 0 && agendaCount > 0 ? (
+                <p className="mt-1.5 rounded-lg border border-amber-400/20 bg-amber-400/[0.05] px-2.5 py-1.5 text-[10.5px] leading-snug text-amber-100/90">
+                  La API de cuotas no está entregando cuotas ahora (sin créditos o sin mercados). Se
+                  muestran los partidos reales de la agenda: escribe la cuota de tu casa, o usa
+                  «Mercado libre» para Atajadas o Tiro al Arco con cuota estimada editable.
+                </p>
+              ) : null}
               <div
                 role="group"
                 aria-label="Fecha de los partidos"
@@ -532,7 +559,7 @@ export function ParleyBuilder({
                             type="button"
                             onClick={() => addSelection(selection)}
                             disabled={selected}
-                            aria-label={`Agregar ${selection.selection}, ${selection.market} ${selection.line}, cuota ${formatOdds(selection.odds)}, ${kickoff ?? ''}`}
+                            aria-label={`Agregar ${selection.selection}, ${selection.market} ${selection.line}, ${selection.odds > 1 ? `cuota ${formatOdds(selection.odds)}` : 'cuota por escribir'}, ${kickoff ?? ''}`}
                             className={`group flex min-w-0 items-start gap-2 rounded-lg border p-2 text-left transition ${
                               selected
                                 ? 'cursor-default border-acid/25 bg-acid/[0.06]'
@@ -565,17 +592,26 @@ export function ParleyBuilder({
                                 <span className="truncate">
                                   {selection.market} · {selection.line}
                                 </span>
-                                <span
-                                  className="ml-auto shrink-0 rounded border border-emerald-400/25 bg-emerald-400/10 px-1 py-px text-[10px] font-semibold whitespace-nowrap text-emerald-300"
-                                  title="Cuota real de The Odds API (mediana entre casas)"
-                                >
-                                  Cuota real · API
-                                </span>
+                                {selection.esDatoReal ? (
+                                  <span
+                                    className="ml-auto shrink-0 rounded border border-emerald-400/25 bg-emerald-400/10 px-1 py-px text-[10px] font-semibold whitespace-nowrap text-emerald-300"
+                                    title="Cuota real de The Odds API (mediana entre casas)"
+                                  >
+                                    Cuota real · API
+                                  </span>
+                                ) : (
+                                  <span
+                                    className="ml-auto shrink-0 rounded border border-amber-400/25 bg-amber-400/10 px-1 py-px text-[10px] font-semibold whitespace-nowrap text-amber-200"
+                                    title="Partido real de la agenda sin cuota de la API: la escribes tú en el ticket"
+                                  >
+                                    Agenda · cuota editable
+                                  </span>
+                                )}
                               </span>
                             </span>
                             <span className="shrink-0 text-right">
                               <span className="block font-mono text-[11.5px] font-semibold text-slate-200">
-                                {formatOdds(selection.odds)}
+                                {selection.odds > 1 ? formatOdds(selection.odds) : '—'}
                               </span>
                               <span
                                 className={`mt-1 grid h-5 w-5 place-items-center rounded-full border ${
