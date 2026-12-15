@@ -1,133 +1,126 @@
 import { normalizeText } from '../utils/format'
 
 /**
- * Identidad visual de equipos y torneos.
+ * Escudos reales de equipos.
  *
- * - TEAM_COLORS: colores institucionales aproximados para el respaldo con
- *   iniciales. Equipos sin entrada reciben un tono neutro estable.
- * - CREST_IMAGES: URLs de escudos con licencia de uso. Está vacío a propósito:
- *   agrega aquí rutas propias (por ejemplo '/escudos/arsenal.svg' dentro de
- *   public/) o URLs autorizadas. Si una imagen falla, se muestran las iniciales.
+ * KNOWN_CRESTS: URLs verificadas en TheSportsDB (thesportsdb.com) para los
+ * equipos de los datos de respaldo. Cargan al instante, sin consultar la API.
+ * Los equipos que no estén aquí se buscan en el navegador (ver crestService).
  */
-
-/** [fondo, texto] en hexadecimal. */
-export type CrestColors = readonly [string, string]
-
-const TEAM_COLORS: Record<string, CrestColors> = {
-  // Fútbol
-  'real madrid': ['#f1f1ef', '#1d2a5b'],
-  barcelona: ['#1d3a8a', '#d6344a'],
-  'atletico de madrid': ['#c8202f', '#ffffff'],
-  sevilla: ['#f4f4f4', '#c8202f'],
-  girona: ['#c8202f', '#ffffff'],
-  'real betis': ['#0b8a4b', '#ffffff'],
-  arsenal: ['#d71920', '#ffffff'],
-  tottenham: ['#f4f4f4', '#132257'],
-  'tottenham hotspur': ['#f4f4f4', '#132257'],
-  'manchester city': ['#6cabdd', '#1c2c5b'],
-  'manchester united': ['#da291c', '#fbe122'],
-  liverpool: ['#c8102e', '#f6eb61'],
-  chelsea: ['#034694', '#ffffff'],
-  brentford: ['#e30613', '#ffffff'],
-  'newcastle united': ['#241f20', '#ffffff'],
-  bournemouth: ['#b50e12', '#111111'],
-  inter: ['#0068a8', '#111111'],
-  roma: ['#8e1f2f', '#f0bc42'],
-  milan: ['#c8102e', '#111111'],
-  juventus: ['#111111', '#ffffff'],
-  'bayer leverkusen': ['#e32221', '#111111'],
-  stuttgart: ['#f4f4f4', '#e32219'],
-  'bayern munich': ['#dc052d', '#ffffff'],
-  'borussia dortmund': ['#fde100', '#111111'],
-  psg: ['#004170', '#da291c'],
-  'paris saint germain': ['#004170', '#da291c'],
-  'olympique de marsella': ['#2faee0', '#ffffff'],
-  // Baloncesto
-  'boston celtics': ['#007a33', '#ffffff'],
-  'new york knicks': ['#006bb6', '#f58426'],
-  'los angeles lakers': ['#552583', '#fdb927'],
-  'golden state warriors': ['#1d428a', '#ffc72c'],
-  'denver nuggets': ['#0e2240', '#fec524'],
-  'phoenix suns': ['#1d1160', '#e56020'],
-  'oklahoma city thunder': ['#007ac1', '#ef3b24'],
-  'dallas mavericks': ['#00538c', '#ffffff'],
-  'minnesota timberwolves': ['#0c2340', '#78be20'],
-  'memphis grizzlies': ['#5d76a9', '#12173f'],
-  'philadelphia 76ers': ['#006bb6', '#ed174c'],
-  'orlando magic': ['#0077c0', '#ffffff'],
-  'milwaukee bucks': ['#00471b', '#eee1c6'],
-  'miami heat': ['#98002e', '#f9a01b'],
-  'cleveland cavaliers': ['#860038', '#fdbb30'],
-  'indiana pacers': ['#002d62', '#fdbb30'],
+const KNOWN_CRESTS: Record<string, string> = {
+  'ac milan': 'https://r2.thesportsdb.com/images/media/team/badge/wvspur1448806617.png',
+  'arsenal': 'https://r2.thesportsdb.com/images/media/team/badge/uyhbfe1612467038.png',
+  'aston villa': 'https://r2.thesportsdb.com/images/media/team/badge/uwzw561787679026.png',
+  'atlanta hawks': 'https://r2.thesportsdb.com/images/media/team/badge/7o1noy1778226315.png',
+  'atletico de madrid': 'https://r2.thesportsdb.com/images/media/team/badge/0ulh3q1719984315.png',
+  'barcelona': 'https://r2.thesportsdb.com/images/media/team/badge/wq9sir1639406443.png',
+  'bayer leverkusen': 'https://r2.thesportsdb.com/images/media/team/badge/3x9k851726760113.png',
+  'bayern munich': 'https://r2.thesportsdb.com/images/media/team/badge/01ogkh1716960412.png',
+  'borussia dortmund': 'https://r2.thesportsdb.com/images/media/team/badge/tqo8ge1716960353.png',
+  'boston celtics': 'https://r2.thesportsdb.com/images/media/team/badge/4j85bn1667936589.png',
+  'brentford': 'https://r2.thesportsdb.com/images/media/team/badge/grv1aw1546453779.png',
+  'brighton': 'https://r2.thesportsdb.com/images/media/team/badge/ywypts1448810904.png',
+  'celta de vigo': 'https://r2.thesportsdb.com/images/media/team/badge/xfjtku1690436219.png',
+  'chicago bulls': 'https://r2.thesportsdb.com/images/media/team/badge/ehq8l31778197349.png',
+  'cleveland cavaliers': 'https://r2.thesportsdb.com/images/media/team/badge/pch9ct1778195828.png',
+  'dallas mavericks': 'https://r2.thesportsdb.com/images/media/team/badge/s5dx7c1778197536.png',
+  'denver nuggets': 'https://r2.thesportsdb.com/images/media/team/badge/s8ch7m1778197814.png',
+  'detroit pistons': 'https://r2.thesportsdb.com/images/media/team/badge/lg7qrc1621594751.png',
+  'eintracht frankfurt': 'https://r2.thesportsdb.com/images/media/team/badge/rurwpy1473453269.png',
+  'everton': 'https://r2.thesportsdb.com/images/media/team/badge/eqayrf1523184794.png',
+  'fulham': 'https://r2.thesportsdb.com/images/media/team/badge/xwwvyt1448811086.png',
+  'getafe': 'https://r2.thesportsdb.com/images/media/team/badge/eyh2891655594452.png',
+  'girona': 'https://r2.thesportsdb.com/images/media/team/badge/kfu7zu1659897499.png',
+  'golden state warriors': 'https://r2.thesportsdb.com/images/media/team/badge/xokycb1778197905.png',
+  'indiana pacers': 'https://r2.thesportsdb.com/images/media/team/badge/y3lutb1778226511.png',
+  'inter': 'https://r2.thesportsdb.com/images/media/team/badge/ryhu6d1617113103.png',
+  'la clippers': 'https://r2.thesportsdb.com/images/media/team/badge/3gtb8s1719303125.png',
+  'los angeles lakers': 'https://r2.thesportsdb.com/images/media/team/badge/d8uoxw1714254511.png',
+  'mallorca': 'https://r2.thesportsdb.com/images/media/team/badge/ssptsx1473503730.png',
+  'manchester city': 'https://r2.thesportsdb.com/images/media/team/badge/vwpvry1467462651.png',
+  'memphis grizzlies': 'https://r2.thesportsdb.com/images/media/team/badge/v44qp21778197640.png',
+  'miami heat': 'https://r2.thesportsdb.com/images/media/team/badge/b9tye31778226616.png',
+  'milwaukee bucks': 'https://r2.thesportsdb.com/images/media/team/badge/olhug01621594702.png',
+  'minnesota timberwolves': 'https://r2.thesportsdb.com/images/media/team/badge/epenxg1781034811.png',
+  'napoli': 'https://r2.thesportsdb.com/images/media/team/badge/l8qyxv1742982541.png',
+  'new orleans pelicans': 'https://r2.thesportsdb.com/images/media/team/badge/xoxjsr1778226698.png',
+  'new york knicks': 'https://r2.thesportsdb.com/images/media/team/badge/4k8obt1778226764.png',
+  'newcastle': 'https://r2.thesportsdb.com/images/media/team/badge/kwaz8w1793219401.png',
+  'oklahoma city thunder': 'https://r2.thesportsdb.com/images/media/team/badge/bkhj5p1778199006.png',
+  'olympique de marsella': 'https://r2.thesportsdb.com/images/media/team/badge/c6bazh1779212287.png',
+  'orlando magic': 'https://r2.thesportsdb.com/images/media/team/badge/j0mpu81778198371.png',
+  'osasuna': 'https://r2.thesportsdb.com/images/media/team/badge/rvspvt1473502960.png',
+  'philadelphia 76ers': 'https://r2.thesportsdb.com/images/media/team/badge/j6rlbi1778226857.png',
+  'phoenix suns': 'https://r2.thesportsdb.com/images/media/team/badge/xfyknc1778198971.png',
+  'psg': 'https://r2.thesportsdb.com/images/media/team/badge/rwqrrq1473504808.png',
+  'rb leipzig': 'https://r2.thesportsdb.com/images/media/team/badge/zjgapo1594244951.png',
+  'real betis': 'https://r2.thesportsdb.com/images/media/team/badge/2oqulv1663245386.png',
+  'real madrid': 'https://r2.thesportsdb.com/images/media/team/badge/vwvwrw1473502969.png',
+  'real sociedad': 'https://r2.thesportsdb.com/images/media/team/badge/vptvpr1473502986.png',
+  'roma': 'https://r2.thesportsdb.com/images/media/team/badge/jwro2s1760820674.png',
+  'sacramento kings': 'https://r2.thesportsdb.com/images/media/team/badge/k2buwo1778227426.png',
+  'sevilla': 'https://r2.thesportsdb.com/images/media/team/badge/vpsqqx1473502977.png',
+  'stuttgart': 'https://r2.thesportsdb.com/images/media/team/badge/yppyux1473454085.png',
+  'tottenham': 'https://r2.thesportsdb.com/images/media/team/badge/dfyfhl1604094109.png',
+  'villarreal': 'https://r2.thesportsdb.com/images/media/team/badge/vrypqy1473503073.png',
+  'wolves': 'https://r2.thesportsdb.com/images/media/team/badge/u9qr031621593327.png',
 }
 
-/** Insignias de torneo: [fondo, texto, sigla]. */
-const COMPETITION_BADGES: { match: RegExp; colors: CrestColors; label: string }[] = [
-  { match: /atp/i, colors: ['#1b3a6b', '#ffffff'], label: 'ATP' },
-  { match: /wta/i, colors: ['#5b2a86', '#ffffff'], label: 'WTA' },
-  { match: /copa davis|davis cup/i, colors: ['#0f5d3a', '#ffffff'], label: 'DC' },
-  { match: /billie jean|bjk/i, colors: ['#7a1f45', '#ffffff'], label: 'BJK' },
-  { match: /nba/i, colors: ['#1d428a', '#ffffff'], label: 'NBA' },
-  { match: /euroleague/i, colors: ['#e2582a', '#ffffff'], label: 'EL' },
-  { match: /premier|epl/i, colors: ['#3d195b', '#ffffff'], label: 'PL' },
-  { match: /laliga|la liga/i, colors: ['#ee3d43', '#ffffff'], label: 'LL' },
-  { match: /serie a/i, colors: ['#0b5394', '#ffffff'], label: 'SA' },
-  { match: /bundesliga/i, colors: ['#d20515', '#ffffff'], label: 'BL' },
-  { match: /ligue 1|ligue one/i, colors: ['#1a2b4c', '#dae025'], label: 'L1' },
-  { match: /champions/i, colors: ['#0b1f4d', '#ffffff'], label: 'UCL' },
-  { match: /mls/i, colors: ['#0b1d39', '#ffffff'], label: 'MLS' },
+/**
+ * Nombres de la app → nombres que usa TheSportsDB. La búsqueda gratuita solo
+ * devuelve un resultado, así que los apodos o nombres en español se traducen.
+ */
+const SEARCH_ALIASES: Record<string, string[]> = {
+  inter: ['Inter Milan'],
+  psg: ['Paris SG', 'Paris Saint-Germain'],
+  'paris saint germain': ['Paris SG', 'Paris Saint-Germain'],
+  'olympique de marsella': ['Marseille'],
+  'bayern munich': ['Bayern Munich'],
+  'atletico de madrid': ['Atletico Madrid'],
+  tottenham: ['Tottenham Hotspur'],
+  stuttgart: ['VfB Stuttgart'],
+  roma: ['AS Roma', 'Roma'],
+  newcastle: ['Newcastle United'],
+  'la clippers': ['Los Angeles Clippers'],
+  brighton: ['Brighton and Hove Albion'],
+  wolves: ['Wolverhampton Wanderers'],
+  'celta de vigo': ['Celta Vigo'],
+}
+
+/** Siglas sobrias de torneo para la agenda. */
+const COMPETITION_LABELS: { match: RegExp; label: string }[] = [
+  { match: /atp/i, label: 'ATP' },
+  { match: /wta/i, label: 'WTA' },
+  { match: /copa davis|davis cup/i, label: 'DC' },
+  { match: /billie jean|bjk/i, label: 'BJK' },
+  { match: /nba/i, label: 'NBA' },
+  { match: /euroleague/i, label: 'EL' },
+  { match: /premier|epl/i, label: 'PL' },
+  { match: /laliga|la liga/i, label: 'LL' },
+  { match: /serie a/i, label: 'SA' },
+  { match: /bundesliga/i, label: 'BL' },
+  { match: /ligue 1|ligue one/i, label: 'L1' },
+  { match: /champions/i, label: 'UCL' },
+  { match: /mls/i, label: 'MLS' },
 ]
 
-const CREST_IMAGES: Record<string, string> = {}
-
-const STOP_WORDS = new Set(['de', 'del', 'la', 'el', 'fc', 'cf', 'sc', 'afc', 'the', 'vs'])
-
-function key(name: string): string {
+/** Clave normalizada de un nombre de equipo. */
+export function crestKey(name: string): string {
   return normalizeText(name).replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim()
 }
 
-function hashHue(value: string): number {
-  let hash = 0
-  for (let index = 0; index < value.length; index += 1) {
-    hash = (hash * 31 + value.charCodeAt(index)) | 0
-  }
-  return Math.abs(hash) % 360
+export function knownCrest(name: string): string | null {
+  return KNOWN_CRESTS[crestKey(name)] ?? null
 }
 
-/** Colores del equipo o un tono sobrio y estable derivado del nombre. */
-export function teamColors(name: string): CrestColors {
-  const known = TEAM_COLORS[key(name)]
-  if (known) return known
-  const hue = hashHue(key(name))
-  return [`hsl(${hue} 28% 26%)`, `hsl(${hue} 45% 86%)`]
+/** Nombres a probar en la búsqueda, en orden. */
+export function crestSearchNames(name: string): string[] {
+  return SEARCH_ALIASES[crestKey(name)] ?? [name]
 }
 
-/** Iniciales legibles: "Real Madrid" → "RM", "Arsenal" → "ARS". */
-export function teamInitials(name: string, sport?: string): string {
-  const words = key(name)
-    .split(' ')
-    .filter((word) => word && !STOP_WORDS.has(word))
-  if (words.length === 0) return '?'
-  // En tenis se usa nombre + apellido: "Carlos Alcaraz" → "CA".
-  if (sport === 'tenis' || words.length >= 2) {
-    return words
-      .slice(0, sport === 'tenis' ? 2 : 3)
-      .map((word) => word[0])
-      .join('')
-      .toUpperCase()
-  }
-  return words[0].slice(0, 3).toUpperCase()
-}
-
-export function crestImageFor(name: string): string | null {
-  return CREST_IMAGES[key(name)] ?? null
-}
-
-export function competitionBadge(competition: string): { colors: CrestColors; label: string } {
-  const found = COMPETITION_BADGES.find((badge) => badge.match.test(competition))
-  if (found) return { colors: found.colors, label: found.label }
-  return {
-    colors: teamColors(competition),
-    label: teamInitials(competition).slice(0, 3),
-  }
+export function competitionLabel(competition: string): string {
+  return (
+    COMPETITION_LABELS.find((item) => item.match.test(competition))?.label ??
+    competition.slice(0, 3).toUpperCase()
+  )
 }

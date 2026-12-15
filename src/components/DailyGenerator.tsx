@@ -77,7 +77,7 @@ export function DailyGenerator({
           <SparklesIcon className="h-4.5 w-4.5" />
         </span>
 
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-56">
           <p className="text-[15px] font-semibold text-white">
             Parleys del día
           </p>
@@ -93,7 +93,7 @@ export function DailyGenerator({
           type="button"
           onClick={handleGenerate}
           disabled={disabled}
-          className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-acid px-3.5 text-[12.5px] font-semibold text-[#0b0e13] transition-colors hover:bg-[#d3f08a] focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-slate-500"
+          className="inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-acid px-3.5 text-[12.5px] sm:w-auto font-semibold text-[#0b0e13] transition-colors hover:bg-[#d3f08a] focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-slate-500"
         >
           <PlusIcon className="h-3.5 w-3.5" />
           {loading ? 'Consultando cuotas…' : 'Generar parleys del día'}

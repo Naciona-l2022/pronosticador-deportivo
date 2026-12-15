@@ -5,6 +5,8 @@ interface ImportMetaEnv {
   readonly VITE_SPORTS_API_KEY?: string
   /** Endpoint HTTP que devuelve las selecciones deportivas. */
   readonly VITE_SPORTS_API_URL?: string
+  /** Clave de TheSportsDB para escudos. Por defecto, la gratuita "123". */
+  readonly VITE_THESPORTSDB_KEY?: string
 }
 
 interface ImportMeta {
