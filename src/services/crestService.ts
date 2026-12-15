@@ -1,14 +1,13 @@
 import { useEffect, useSyncExternalStore } from 'react'
 import { crestKey, crestSearchNames, knownCrest } from '../data/crests'
 import type { Sport } from '../types'
+import { sportsDbGet } from './sportsDbClient'
 
 /**
  * Búsqueda de escudos reales en TheSportsDB (API pública).
  *
- * - La clave pública "3" fue desactivada por TheSportsDB; la gratuita vigente
- *   es "123". Se puede cambiar con VITE_THESPORTSDB_KEY.
- * - El plan gratuito admite ~30 consultas por minuto: se hace una consulta
- *   cada 2.2 s y los resultados se guardan en localStorage.
+ * - Las consultas pasan por la cola compartida de sportsDbClient (límite del
+ *   plan gratuito) y los resultados se guardan en localStorage.
  * - Solo se acepta un resultado si coincide el deporte y el nombre.
  */
 
@@ -18,15 +17,9 @@ export type CrestState =
   | { status: 'pending' }
   | { status: 'idle' }
 
-const API_KEY = (import.meta.env.VITE_THESPORTSDB_KEY ?? '').trim() || '123'
-const API_BASE = `https://www.thesportsdb.com/api/v1/json/${encodeURIComponent(API_KEY)}`
 const STORAGE_KEY = 'pronosticador-pro:crests:v1'
 const FOUND_TTL_MS = 30 * 24 * 60 * 60 * 1000
 const MISSING_TTL_MS = 7 * 24 * 60 * 60 * 1000
-const REQUEST_GAP_MS = 2200
-const RATE_LIMIT_BACKOFF_MS = 30_000
-const MAX_ATTEMPTS = 3
-const REQUEST_TIMEOUT_MS = 8000
 
 const SPORT_NAMES: Partial<Record<Sport, string>> = {
   futbol: 'Soccer',
@@ -44,8 +37,7 @@ interface StoredCrest {
 
 const states = new Map<string, CrestState>()
 const listeners = new Set<() => void>()
-const queue: { key: string; name: string; sport: Sport; attempts: number }[] = []
-let working = false
+const searching = new Set<string>()
 let stored: Record<string, StoredCrest> | null = null
 
 function emit() {
@@ -110,65 +102,30 @@ function pickTeam(payload: unknown, sport: Sport, names: string[]): string | nul
   return null
 }
 
-const sleep = (ms: number) => new Promise((resolve) => window.setTimeout(resolve, ms))
+async function search(key: string, name: string, sport: Sport) {
+  const names = [...new Set([...crestSearchNames(name), name])]
+  let url: string | null = null
+  let unavailable = false
 
-/** null = la API no respondió JSON (límite de consultas o caída). */
-async function searchTeam(query: string): Promise<unknown | null> {
-  const controller = new AbortController()
-  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
-  try {
-    const response = await fetch(`${API_BASE}/searchteams.php?t=${encodeURIComponent(query)}`, {
-      signal: controller.signal,
-    })
-    if (!response.ok) return null
-    return JSON.parse(await response.text()) as unknown
-  } catch {
-    return null
-  } finally {
-    window.clearTimeout(timeout)
-  }
-}
-
-async function work() {
-  if (working) return
-  working = true
-  try {
-    while (queue.length > 0) {
-      const job = queue.shift()
-      if (!job) break
-      const names = [...new Set([...crestSearchNames(job.name), job.name])]
-      let url: string | null = null
-      let limited = false
-
-      for (const query of names) {
-        const payload = await searchTeam(query)
-        await sleep(REQUEST_GAP_MS)
-        if (payload === null) {
-          limited = true
-          break
-        }
-        url = pickTeam(payload, job.sport, [job.name, ...names])
-        if (url) break
-      }
-
-      if (limited && job.attempts + 1 < MAX_ATTEMPTS) {
-        queue.push({ ...job, attempts: job.attempts + 1 })
-        await sleep(RATE_LIMIT_BACKOFF_MS)
-        continue
-      }
-
-      // Si se agotaron los intentos por límite, no se guarda: se reintenta en otra visita.
-      if (limited) {
-        states.set(job.key, MISSING)
-      } else {
-        states.set(job.key, url ? { status: 'found', url: sizedUrl(url) } : MISSING)
-        persist(job.key, url)
-      }
-      emit()
+  for (const query of names) {
+    const payload = await sportsDbGet(`searchteams.php?t=${encodeURIComponent(query)}`)
+    if (payload === null) {
+      unavailable = true
+      break
     }
-  } finally {
-    working = false
+    url = pickTeam(payload, sport, [name, ...names])
+    if (url) break
   }
+
+  // Si la API no respondió, no se guarda: se reintentará en otra visita.
+  if (unavailable) {
+    states.set(key, MISSING)
+  } else {
+    states.set(key, url ? { status: 'found', url: sizedUrl(url) } : MISSING)
+    persist(key, url)
+  }
+  searching.delete(key)
+  emit()
 }
 
 function resolveSync(name: string, sport: Sport): CrestState {
@@ -205,10 +162,11 @@ export function requestCrest(name: string, sport: Sport): void {
   const state = resolveSync(name, sport)
   if (state.status !== 'idle') return
   const key = stateKey(name, sport)
+  if (searching.has(key)) return
+  searching.add(key)
   states.set(key, PENDING)
-  queue.push({ key, name, sport, attempts: 0 })
   emit()
-  void work()
+  void search(key, name, sport)
 }
 
 function subscribe(listener: () => void) {

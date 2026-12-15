@@ -14,7 +14,7 @@ export type Market =
   | 'Tiro al Arco de Jugador'
 
 /** Origen visible de una selección o propuesta. */
-export type DataSourceLabel = 'API deportiva' | 'Simulado / Respaldo'
+export type DataSourceLabel = 'API deportiva' | 'Simulado / Respaldo' | 'Cuota manual'
 
 /** Resultado corto de un encuentro: victoria, empate o derrota. */
 export type FormResult = 'V' | 'E' | 'D'
@@ -79,6 +79,11 @@ export interface ParleyLeg {
    * Es null cuando la fuente solo entrega cuotas: nunca se inventan estadísticas.
    */
   investigacion: LegResearch | null
+  /**
+   * Partido real de la agenda enviado sin cuota conocida: la cuota la escribe
+   * el usuario en el constructor (no se inventa). Nunca es esDatoReal.
+   */
+  cuotaManual?: boolean
   /** Hora de inicio real (ISO) entregada por la API. Los datos de respaldo no la tienen. */
   inicio?: string
   /** URLs de escudos/insignias si la fuente las entrega. */

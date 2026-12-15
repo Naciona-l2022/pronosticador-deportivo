@@ -4,9 +4,9 @@ import { useCrest } from '../services/crestService'
 import type { ParleyLeg, Sport } from '../types'
 import { parseEvent, selectionSide } from '../utils/matches'
 
-type CrestSize = 'xs' | 'sm' | 'md'
+type CrestSize = 'xs' | 'sm' | 'md' | 'lg'
 
-const SIZE_PX: Record<CrestSize, number> = { xs: 16, sm: 20, md: 24 }
+const SIZE_PX: Record<CrestSize, number> = { xs: 16, sm: 20, md: 24, lg: 28 }
 
 interface TeamCrestProps {
   name: string
@@ -168,7 +168,7 @@ export function LegCrest({
       sport={leg.sport}
       homeSrc={leg.escudos?.local}
       awaySrc={leg.escudos?.visitante}
-      size={size === 'md' ? 'sm' : 'xs'}
+      size={size === 'md' || size === 'lg' ? 'sm' : 'xs'}
     />
   )
 }

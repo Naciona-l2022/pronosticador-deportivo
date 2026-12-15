@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { Parley, ParleyLeg, SportFilter } from '../types'
+import type { Parley, ParleyLeg, Sport, SportFilter } from '../types'
 import { formatCurrency, formatOdds, formatSignedCurrency } from '../utils/format'
 import { SPORTS_META, SPORT_ORDER } from '../utils/parley'
 import { calculateParley, calculatePayout, getRiskRangeGap } from '../utils/parleyCalculator'
@@ -22,12 +22,18 @@ interface ParleyBuilderProps {
   /** Pedido externo (lista de partidos) para agregar o quitar una selección. */
   ticketRequest?: BuilderTicketRequest | null
   /** Informa las selecciones que hay en el ticket. */
-  onTicketChange?: (ids: string[]) => void
+  onTicketChange?: (legs: TicketLegRef[]) => void
+}
+
+export interface TicketLegRef {
+  id: string
+  sport: Sport
 }
 
 export interface BuilderTicketRequest {
   selection: ParleyLeg
-  action: 'add' | 'remove'
+  /** 'replace' vacía el ticket y deja solo esta selección (cambio de deporte). */
+  action: 'add' | 'remove' | 'replace'
   /** Cambia en cada pedido para poder repetir la misma acción. */
   nonce: number
 }
@@ -39,6 +45,12 @@ interface BuilderLeg extends Omit<ParleyLeg, 'odds'> {
 
 const INITIAL_SELECTION_IDS = ['sel-fut-gana', 'sel-ten-alcaraz']
 
+/** Cuota escrita válida (mayor que 1). Las patas manuales empiezan vacías. */
+function isValidOddsInput(input: string): boolean {
+  const value = Number.parseFloat(input.replace(',', '.'))
+  return Number.isFinite(value) && value > 1
+}
+
 function parseOdds(input: string): number {
   const value = Number.parseFloat(input.replace(',', '.'))
   return Number.isFinite(value) && value > 0 ? Math.max(1.01, value) : 1.01
@@ -46,7 +58,8 @@ function parseOdds(input: string): number {
 
 function toBuilderLeg(selection: ParleyLeg): BuilderLeg {
   const { odds, ...rest } = selection
-  return { ...rest, oddsInput: odds.toFixed(2) }
+  // Sin cuota conocida no se inventa: el usuario la escribe.
+  return { ...rest, oddsInput: odds > 1 ? odds.toFixed(2) : '' }
 }
 
 function initialBuilderLegs(selections: ParleyLeg[]): BuilderLeg[] {
@@ -102,7 +115,11 @@ export function ParleyBuilder({
   if (ticketRequest && ticketRequest.nonce !== handledNonce) {
     setHandledNonce(ticketRequest.nonce)
     const { selection, action } = ticketRequest
-    if (action === 'add') {
+    if (action === 'replace') {
+      setLegs([toBuilderLeg(selection)])
+      setOpen(true)
+      setLastAdded(null)
+    } else if (action === 'add') {
       setLegs((current) =>
         current.some((leg) => leg.id === selection.id)
           ? current
@@ -116,7 +133,7 @@ export function ParleyBuilder({
   }
 
   useEffect(() => {
-    onTicketChange?.(legs.map((leg) => leg.id))
+    onTicketChange?.(legs.map((leg) => ({ id: leg.id, sport: leg.sport })))
   }, [legs, onTicketChange])
 
   // Al cambiar el filtro de deporte se quitan del ticket las patas de otros deportes.
@@ -142,12 +159,15 @@ export function ParleyBuilder({
     [stake, calculation.totalOdds],
   )
 
-  const risk = calculation.riskLevel
+  // Patas manuales sin cuota escrita: no se calcula nada con valores inventados.
+  const missingOdds = legs.filter((leg) => !isValidOddsInput(leg.oddsInput)).length
+  const risk = missingOdds > 0 ? null : calculation.riskLevel
   const rangeGap = useMemo(
-    () => (legs.length > 0 ? getRiskRangeGap(calculation.totalOdds) : null),
-    [legs.length, calculation.totalOdds],
+    () =>
+      legs.length > 0 && missingOdds === 0 ? getRiskRangeGap(calculation.totalOdds) : null,
+    [legs.length, missingOdds, calculation.totalOdds],
   )
-  const canAdd = legs.length >= 2 && risk !== null
+  const canAdd = legs.length >= 2 && risk !== null && missingOdds === 0
 
   function toggleOpen() {
     setOpen((current) => {
@@ -176,7 +196,9 @@ export function ParleyBuilder({
   function normalizeOdds(id: string) {
     setLegs((current) =>
       current.map((leg) =>
-        leg.id === id ? { ...leg, oddsInput: parseOdds(leg.oddsInput).toFixed(2) } : leg,
+        leg.id === id && leg.oddsInput.trim() !== ''
+          ? { ...leg, oddsInput: parseOdds(leg.oddsInput).toFixed(2) }
+          : leg,
       ),
     )
   }
@@ -229,6 +251,8 @@ export function ParleyBuilder({
   const addLabel =
     legs.length < 2
       ? 'Elige al menos 2 selecciones'
+      : missingOdds > 0
+        ? `Escribe la cuota de ${missingOdds} ${missingOdds === 1 ? 'pata' : 'patas'}`
       : !risk
         ? 'Ajusta la cuota a un rango oficial'
         : `Agregar a la lista · ${formatCurrency(payout.payout)}`
@@ -258,7 +282,7 @@ export function ParleyBuilder({
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-2.5">
           <span className="hidden font-mono text-[11px] text-slate-300 sm:inline">
-            {legs.length > 0 ? formatOdds(calculation.totalOdds) : 'Nuevo'}
+            {legs.length === 0 ? 'Nuevo' : missingOdds > 0 ? 'Falta cuota' : formatOdds(calculation.totalOdds)}
           </span>
           <ChevronDownIcon
             className={`h-4 w-4 text-slate-400 transition-transform ${
@@ -428,8 +452,17 @@ export function ParleyBuilder({
                         <p className="truncate text-[10.5px] text-slate-400">
                           {leg.event} · {leg.market} {leg.line}
                         </p>
+                        {leg.cuotaManual ? (
+                          <p className="truncate text-[10px] text-amber-200/80">
+                            Cuota manual · escribe la de tu casa
+                          </p>
+                        ) : null}
                       </div>
-                      <label className="flex shrink-0 items-center gap-1 rounded-md border border-line bg-base/70 px-1.5 py-1 focus-within:border-acid/50">
+                      <label
+                        className={`flex shrink-0 items-center gap-1 rounded-md border bg-base/70 px-1.5 py-1 focus-within:border-acid/50 ${
+                          isValidOddsInput(leg.oddsInput) ? 'border-line' : 'border-amber-400/50'
+                        }`}
+                      >
                         <span className="sr-only">
                           Cuota de {leg.selection}
                         </span>
@@ -440,6 +473,8 @@ export function ParleyBuilder({
                           onChange={(event) => updateOdds(leg.id, event.target.value)}
                           onBlur={() => normalizeOdds(leg.id)}
                           aria-label={`Cuota de ${leg.selection}`}
+                          placeholder="—"
+                          aria-invalid={!isValidOddsInput(leg.oddsInput)}
                           className="w-12 bg-transparent text-right font-mono text-[11px] font-semibold text-white outline-none"
                         />
                         <span className="font-mono text-[11px] text-slate-400">x</span>
@@ -463,7 +498,7 @@ export function ParleyBuilder({
                     Cuota total
                   </p>
                   <p className="mt-0.5 text-[28px] leading-none font-semibold tracking-tight text-white tabular-nums">
-                    {calculation.totalOdds.toFixed(2)}
+                    {missingOdds > 0 ? '—' : calculation.totalOdds.toFixed(2)}
                     <span className="text-acid">x</span>
                   </p>
                 </div>
@@ -471,6 +506,10 @@ export function ParleyBuilder({
                   {legs.length === 0 ? (
                     <span className="inline-flex rounded-full border border-line bg-white/[0.03] px-2.5 py-1 text-[11px] font-semibold text-slate-400">
                       Sin selecciones
+                    </span>
+                  ) : missingOdds > 0 ? (
+                    <span className="inline-flex rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300">
+                      Falta cuota
                     </span>
                   ) : risk ? (
                     <RiskBadge level={risk} />
@@ -533,7 +572,7 @@ export function ParleyBuilder({
                     Retorno
                   </p>
                   <p className="mt-0.5 font-mono text-[11px] font-semibold text-white">
-                    {formatCurrency(payout.payout)}
+                    {missingOdds > 0 ? '—' : formatCurrency(payout.payout)}
                   </p>
                 </div>
                 <div className="px-2 py-2">
@@ -541,7 +580,7 @@ export function ParleyBuilder({
                     Ganancia
                   </p>
                   <p className="mt-0.5 font-mono text-[11px] font-semibold text-acid">
-                    {formatSignedCurrency(payout.profit)}
+                    {missingOdds > 0 ? '—' : formatSignedCurrency(payout.profit)}
                   </p>
                 </div>
               </div>

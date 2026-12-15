@@ -47,7 +47,8 @@ export function ParleyCard({
   const payout = calculatePayout(stake, totalOdds)
   const sports = getParleySports(parley)
   const liveLegs = parley.legs.filter((leg) => leg.esDatoReal).length
-  const fallbackLegs = parley.legs.length - liveLegs
+  const manualLegs = parley.legs.filter((leg) => !leg.esDatoReal && leg.cuotaManual).length
+  const fallbackLegs = parley.legs.length - liveLegs - manualLegs
   const probability = combinedImpliedProbability(parley.legs)
   const source =
     liveLegs === parley.legs.length
@@ -56,7 +57,13 @@ export function ParleyCard({
           title: 'Todas las cuotas vienen de la API deportiva',
           className: 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300',
         }
-      : liveLegs === 0
+      : manualLegs === parley.legs.length
+        ? {
+            label: 'Cuota manual',
+            title: 'Partidos reales de la agenda con cuotas escritas por ti',
+            className: 'border-amber-400/30 bg-amber-400/10 text-amber-200',
+          }
+        : liveLegs === 0 && manualLegs === 0
         ? {
             label: 'Respaldo',
             title: 'Datos simulados de respaldo, no son cuotas en vivo',
@@ -64,7 +71,7 @@ export function ParleyCard({
           }
         : {
             label: `Mixto · ${liveLegs}/${parley.legs.length} en vivo`,
-            title: 'Combina cuotas en vivo con datos de respaldo',
+            title: 'Combina cuotas en vivo, de respaldo o escritas por ti',
             className: 'border-sky-400/30 bg-sky-400/10 text-sky-300',
           }
 
@@ -131,6 +138,12 @@ export function ParleyCard({
               <span className="text-emerald-300">{liveLegs} en vivo</span>
               <span className="text-slate-500"> · </span>
               <span className="text-slate-300">{fallbackLegs} respaldo</span>
+              {manualLegs > 0 ? (
+                <>
+                  <span className="text-slate-500"> · </span>
+                  <span className="text-amber-200">{manualLegs} manual</span>
+                </>
+              ) : null}
             </p>
           </div>
           <div

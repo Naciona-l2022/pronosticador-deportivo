@@ -74,11 +74,13 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
               className={`rounded border px-1.5 py-0.5 text-[10.5px] font-semibold whitespace-nowrap ${
                 leg.esDatoReal
                   ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300'
-                  : 'border-line/80 bg-white/[0.03] text-slate-400'
+                  : leg.cuotaManual
+                    ? 'border-amber-400/25 bg-amber-400/10 text-amber-200'
+                    : 'border-line/80 bg-white/[0.03] text-slate-400'
               }`}
               title={`Fuente: ${leg.fuenteDato}`}
             >
-              {leg.esDatoReal ? 'En vivo' : 'Respaldo'}
+              {leg.esDatoReal ? 'En vivo' : leg.cuotaManual ? 'Cuota manual' : 'Respaldo'}
             </span>
           </div>
 
@@ -190,6 +192,12 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
                     Fuente: {leg.esDatoReal ? 'API deportiva' : 'Simulado / Respaldo'} · datos de demostración
                   </p>
                 </div>
+              ) : leg.cuotaManual ? (
+                <p className="rounded-lg border border-amber-400/20 bg-amber-400/[0.04] px-2.5 py-2 text-[10.5px] leading-snug text-slate-400">
+                  Partido real del Centro de Partidos. La cuota{' '}
+                  <span className="font-mono text-slate-200">{formatOdds(leg.odds)}</span> la
+                  escribiste tú: no viene de una casa de apuestas ni hay estadísticas.
+                </p>
               ) : (
                 <p className="rounded-lg border border-line/60 px-2.5 py-2 text-[10.5px] leading-snug text-slate-500">
                   Sin estadísticas de partido: la API solo entrega cuotas, así que

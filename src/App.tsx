@@ -5,10 +5,11 @@ import { EmptyState } from './components/EmptyState'
 import { Footer } from './components/Footer'
 import { Header } from './components/Header'
 import { Hero } from './components/Hero'
-import { MatchesBoard } from './components/MatchesBoard'
+import { MatchCenter } from './components/MatchCenter'
 import {
   ParleyBuilder,
   type BuilderTicketRequest,
+  type TicketLegRef,
 } from './components/ParleyBuilder'
 import { PerformanceBar } from './components/PerformanceBar'
 import { RiskSection } from './components/RiskSection'
@@ -122,10 +123,9 @@ function App() {
   const [sportsData, setSportsData] = useState<SportsDataSnapshot | null>(null)
   const [loadingSportsData, setLoadingSportsData] = useState(true)
   const [dataVersion, setDataVersion] = useState(0)
-  const [ticketIds, setTicketIds] = useState<string[]>([])
+  const [ticketLegs, setTicketLegs] = useState<TicketLegRef[]>([])
   const [ticketRequest, setTicketRequest] = useState<BuilderTicketRequest | null>(null)
-  const ticketIdSet = useMemo(() => new Set(ticketIds), [ticketIds])
-  const handleTicketChange = useCallback((ids: string[]) => setTicketIds(ids), [])
+  const handleTicketChange = useCallback((legs: TicketLegRef[]) => setTicketLegs(legs), [])
 
   // Carga inicial y recargas manuales de la fuente deportiva.
   useEffect(() => {
@@ -181,10 +181,10 @@ function App() {
     return snapshot.selections
   }
 
-  function toggleTicketSelection(selection: ParleyLeg) {
+  function requestTicket(selection: ParleyLeg, action: BuilderTicketRequest['action']) {
     setTicketRequest((current) => ({
       selection,
-      action: ticketIdSet.has(selection.id) ? 'remove' : 'add',
+      action,
       nonce: (current?.nonce ?? 0) + 1,
     }))
   }
@@ -315,11 +315,11 @@ function App() {
             onRefresh={refreshSportsData}
           />
 
-          <MatchesBoard
+          <MatchCenter
             selections={availableSelections}
             sport={filters.sport}
-            ticketIds={ticketIdSet}
-            onToggleSelection={toggleTicketSelection}
+            ticketLegs={ticketLegs}
+            onTicketRequest={requestTicket}
             onOpenBuilder={scrollToBuilder}
           />
 
