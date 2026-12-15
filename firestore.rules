@@ -39,12 +39,25 @@ service cloud.firestore {
       allow delete: if false;
 
       // Parleys y resultados del usuario (sincronizados entre dispositivos):
-      // solo el dueño, y solo con la cuenta aprobada.
-      match /parleys/{parleyId} {
-        allow read, write: if signedIn()
+      // solo el dueño, y solo con la cuenta aprobada. Nadie más (ni siquiera
+      // el Superadministrador) lee ni escribe los parleys de otra cuenta.
+      function isApprovedOwner() {
+        return signedIn()
           && request.auth.uid == uid
           && (isSuperadmin()
             || get(/databases/$(database)/documents/users/$(uid)).data.status == 'approved');
+      }
+
+      match /parleys/{parleyId} {
+        allow read, delete: if isApprovedOwner();
+
+        // Solo los campos que guarda la app, con un tamaño razonable.
+        allow create, update: if isApprovedOwner()
+          && request.resource.data.keys().hasOnly(['parley', 'result', 'sortKey', 'updatedAt'])
+          && request.resource.data.sortKey is number
+          && request.resource.data.updatedAt == request.time
+          && (request.resource.data.parley == null || request.resource.data.parley is map)
+          && (request.resource.data.result == null || request.resource.data.result is map);
       }
     }
 

@@ -13,6 +13,7 @@ interface RiskSectionProps {
   /** Estado de los partidos de las patas (legMatchKey → estado). */
   legStates: ReadonlyMap<string, LegMatchState>
   onResultChange: (parley: Parley, status: ParleyResultStatus) => void
+  onDelete?: (parley: Parley) => void
 }
 
 export function RiskSection({
@@ -23,6 +24,7 @@ export function RiskSection({
   autoNotes,
   legStates,
   onResultChange,
+  onDelete,
 }: RiskSectionProps) {
   const meta = RISK_META[level]
   const headingId = `risk-${level}`
@@ -63,6 +65,7 @@ export function RiskSection({
             autoNote={autoNotes[parley.id]}
             legStates={legStates}
             onResultChange={(status) => onResultChange(parley, status)}
+            onDelete={onDelete ? () => onDelete(parley) : undefined}
           />
         ))}
       </div>

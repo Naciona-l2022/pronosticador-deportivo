@@ -9,11 +9,15 @@ import {
 import { parleyCreatedAt } from '../services/matchCenterService'
 import type { Parley, ParleyResultRecord } from '../types'
 
+/**
+ * Estado visible de la sincronización. Nunca expone errores técnicos: si la
+ * nube no responde, los cambios quedan en este dispositivo y se reintentan.
+ */
 export type CloudSyncState =
   | { kind: 'off' }
   | { kind: 'connecting' }
-  | { kind: 'synced'; at: number; migrated: number }
-  | { kind: 'error'; message: string }
+  | { kind: 'synced'; at: number }
+  | { kind: 'pending' }
 
 interface Options {
   uid: string | null
@@ -25,12 +29,18 @@ interface Options {
   onFirstSync?: () => void
 }
 
+/** Esperas entre reintentos silenciosos (ms). */
+const RETRY_DELAYS = [5_000, 15_000, 30_000, 60_000, 120_000, 300_000]
+
 function sortKeyOf(id: string, fallback: number): number {
   return parleyCreatedAt(id) ?? fallback
 }
 
 /** Estado local → entradas de la nube (una por parley o resultado suelto). */
-export function toEntries(parleys: Parley[], results: Record<string, ParleyResultRecord>): Map<string, CloudParleyEntry> {
+export function toEntries(
+  parleys: Parley[],
+  results: Record<string, ParleyResultRecord>,
+): Map<string, CloudParleyEntry> {
   const entries = new Map<string, CloudParleyEntry>()
   parleys.forEach((parley, index) => {
     entries.set(
@@ -54,18 +64,52 @@ export function fromEntries(entries: Map<string, CloudParleyEntry>) {
 
 const serialize = (entry: CloudParleyEntry) => JSON.stringify(entry)
 
+/** Solo para depurar: un aviso por tipo de error en la consola, nunca en pantalla. */
+const warned = new Set<string>()
+function warnOnce(scope: string, error: unknown) {
+  const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : 'desconocido'
+  const key = `${scope}:${code}`
+  if (warned.has(key)) return
+  warned.add(key)
+  console.warn(`[GanaPlay] Sincronización (${scope}) pendiente: ${code}. Se reintentará en silencio.`)
+}
+
 /**
- * Sincroniza parleys y resultados del usuario con Firestore
- * (users/{uid}/parleys). La nube manda: al iniciar sesión se cargan sus datos;
- * si la colección está vacía, se migran los de este navegador. Cada cambio
- * local (nuevo parley, resultado manual o automático) se sube solo, y los
- * cambios de otro dispositivo llegan en tiempo real.
+ * Sincroniza los parleys y resultados del usuario con Firestore
+ * (users/{uid}/parleys), aislados por cuenta:
+ * - Al iniciar sesión manda la nube; si está vacía, se migran los datos de
+ *   este navegador una sola vez.
+ * - Crear, liquidar (manual o automático), corregir o eliminar se sube solo.
+ * - Los cambios de otro dispositivo llegan en tiempo real.
+ * - Si la red o Firestore fallan, el cambio queda en este dispositivo (nunca se
+ *   pierde ni lo pisa una versión vieja de la nube) y se reintenta en silencio.
+ * La app se vuelve a montar al cambiar de cuenta (key = uid), así que el
+ * estado en memoria de un usuario nunca pasa a otro.
  */
-export function useCloudParleys({ uid, parleys, results, setParleys, setResults, onFirstSync }: Options): CloudSyncState {
+export function useCloudParleys({
+  uid,
+  parleys,
+  results,
+  setParleys,
+  setResults,
+  onFirstSync,
+}: Options): CloudSyncState {
   const [state, setState] = useState<CloudSyncState>(uid ? { kind: 'connecting' } : { kind: 'off' })
   const [ready, setReady] = useState(false)
-  /** Última versión conocida de cada documento en la nube (serializada). */
-  const cloud = useRef(new Map<string, string>())
+  const [retryTick, setRetryTick] = useState(0)
+  const [listenTick, setListenTick] = useState(0)
+
+  /** Lo que la nube tiene confirmado, por documento (serializado). */
+  const known = useRef(new Map<string, string>())
+  /** Cambios locales aún sin confirmar (null = eliminar). */
+  const dirty = useRef(new Map<string, string | null>())
+  /** Lo que está viajando ahora, para no enviarlo dos veces. */
+  const inFlight = useRef(new Map<string, string | null>())
+  const firstDone = useRef(false)
+  const writeAttempt = useRef(0)
+  /** Tras un fallo no se reenvía antes de esta hora (evita bucles de reintento). */
+  const blockedUntil = useRef(0)
+  const listenAttempt = useRef(0)
   const firstSync = useRef(onFirstSync)
   const local = useRef({ parleys, results })
   // Valores actuales para el listener (que no se vuelve a suscribir por ellos).
@@ -74,81 +118,118 @@ export function useCloudParleys({ uid, parleys, results, setParleys, setResults,
     local.current = { parleys, results }
   })
 
+  // Listener en tiempo real; si se cae, se vuelve a conectar solo.
   useEffect(() => {
     if (!uid) return
-    // La app se vuelve a montar al cambiar de cuenta (key = uid): el estado
-    // inicial ya es "connecting" y ready = false.
-    let first = true
-    return watchCloudParleys(
+    let retryTimer: number | undefined
+    const unsubscribe = watchCloudParleys(
       uid,
       (entries) => {
-        if (first) {
-          first = false
+        listenAttempt.current = 0
+        if (!firstDone.current) {
+          firstDone.current = true
           const localEntries = toEntries(local.current.parleys, local.current.results)
+          firstSync.current?.()
           if (entries.size === 0 && localEntries.size > 0) {
-            // Nube vacía: se migran los datos de este navegador.
-            cloud.current = new Map()
+            // Nube vacía: se migran los datos de este navegador (una vez).
+            known.current = new Map()
             setReady(true)
-            setState({ kind: 'connecting' })
-            firstSync.current?.()
             return
           }
-          firstSync.current?.()
         }
-        cloud.current = new Map([...entries].map(([id, entry]) => [id, serialize(plainEntry(entry))]))
-        const next = fromEntries(entries)
+        known.current = new Map([...entries].map(([id, entry]) => [id, serialize(plainEntry(entry))]))
+        // Los cambios locales sin confirmar mandan sobre la versión recibida.
+        const merged = new Map(entries)
+        for (const [id, text] of dirty.current) {
+          if (text === null) merged.delete(id)
+          else merged.set(id, JSON.parse(text) as CloudParleyEntry)
+        }
+        const next = fromEntries(merged)
         setParleys(next.parleys)
         setResults(next.results)
         setReady(true)
-        setState((previous) => ({
-          kind: 'synced',
-          at: Date.now(),
-          migrated: previous.kind === 'synced' ? previous.migrated : 0,
-        }))
+        setState(dirty.current.size > 0 ? { kind: 'pending' } : { kind: 'synced', at: Date.now() })
       },
-      (error) =>
-        setState({
-          kind: 'error',
-          message:
-            'code' in error && error.code === 'permission-denied'
-              ? 'Firestore rechazó la sincronización (revisa las reglas publicadas).'
-              : 'Sin conexión con la nube: los cambios se guardan en este dispositivo.',
-        }),
+      (error) => {
+        warnOnce('lectura', error)
+        setState((previous) => (previous.kind === 'synced' ? previous : { kind: 'pending' }))
+        const delay = RETRY_DELAYS[Math.min(listenAttempt.current, RETRY_DELAYS.length - 1)]
+        listenAttempt.current += 1
+        retryTimer = window.setTimeout(() => setListenTick((value) => value + 1), delay)
+      },
     )
-  }, [uid, setParleys, setResults])
+    return () => {
+      unsubscribe()
+      window.clearTimeout(retryTimer)
+    }
+  }, [uid, listenTick, setParleys, setResults])
 
-  // Sube lo que cambió localmente respecto de la última versión de la nube.
+  // Sube lo que cambió localmente respecto de lo confirmado en la nube.
   useEffect(() => {
     if (!uid || !ready) return
     const entries = toEntries(parleys, results)
     const changes: CloudChange[] = []
+    const sent = new Map<string, string | null>()
+    const queue = (id: string, text: string | null) => {
+      dirty.current.set(id, text)
+      if (inFlight.current.has(id) && inFlight.current.get(id) === text) return
+      sent.set(id, text)
+      changes.push({ id, entry: text === null ? null : (JSON.parse(text) as CloudParleyEntry) })
+    }
     for (const [id, entry] of entries) {
       const text = serialize(entry)
-      if (cloud.current.get(id) !== text) {
-        changes.push({ id, entry })
-        cloud.current.set(id, text)
-      }
+      if (known.current.get(id) !== text) queue(id, text)
+      // Igual a lo confirmado: ya no está pendiente (salvo que siga viajando).
+      else if (!inFlight.current.has(id)) dirty.current.delete(id)
     }
-    for (const id of [...cloud.current.keys()]) {
-      if (!entries.has(id)) {
-        changes.push({ id, entry: null })
-        cloud.current.delete(id)
-      }
-    }
+    for (const id of known.current.keys()) if (!entries.has(id)) queue(id, null)
+    // Eliminaciones locales que la nube aún no conocía: nada que enviar.
+    for (const [id, text] of dirty.current) if (text === null && !known.current.has(id)) dirty.current.delete(id)
+
+    // El estado visible se actualiza al confirmar o fallar (no aquí).
     if (changes.length === 0) return
-    const migrating = state.kind === 'connecting'
+    // En espera tras un fallo: el temporizador de reintento lo enviará.
+    if (Date.now() < blockedUntil.current) return
+    for (const [id, text] of sent) inFlight.current.set(id, text)
+
+    let retryTimer: number | undefined
     writeCloudParleys(uid, changes)
-      .then(() =>
-        setState({ kind: 'synced', at: Date.now(), migrated: migrating ? changes.length : 0 }),
-      )
-      .catch(() => {
-        // Se olvida lo enviado para reintentarlo en el próximo cambio.
-        for (const change of changes) cloud.current.delete(change.id)
-        setState({ kind: 'error', message: 'No se pudo guardar en la nube: se reintentará.' })
+      .then(() => {
+        writeAttempt.current = 0
+        blockedUntil.current = 0
+        for (const [id, text] of sent) {
+          if (inFlight.current.get(id) === text) inFlight.current.delete(id)
+          if (text === null) known.current.delete(id)
+          else known.current.set(id, text)
+          if (dirty.current.get(id) === text) dirty.current.delete(id)
+        }
+        if (dirty.current.size === 0) setState({ kind: 'synced', at: Date.now() })
       })
-    // `state` solo se lee para saber si es la migración inicial.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [uid, ready, parleys, results])
+      .catch((error: unknown) => {
+        // El cambio sigue en este dispositivo y en `dirty`: se reintenta solo.
+        warnOnce('escritura', error)
+        setState({ kind: 'pending' })
+        for (const [id, text] of sent) if (inFlight.current.get(id) === text) inFlight.current.delete(id)
+        const delay = RETRY_DELAYS[Math.min(writeAttempt.current, RETRY_DELAYS.length - 1)]
+        writeAttempt.current += 1
+        blockedUntil.current = Date.now() + delay
+        retryTimer = window.setTimeout(() => setRetryTick((value) => value + 1), delay + 50)
+      })
+    return () => window.clearTimeout(retryTimer)
+  }, [uid, ready, parleys, results, retryTick])
+
+  // Al volver la conexión se reintenta de inmediato.
+  useEffect(() => {
+    if (!uid) return
+    const onOnline = () => {
+      writeAttempt.current = 0
+      blockedUntil.current = 0
+      listenAttempt.current = 0
+      setRetryTick((value) => value + 1)
+    }
+    window.addEventListener('online', onOnline)
+    return () => window.removeEventListener('online', onOnline)
+  }, [uid])
 
   return state
 }

@@ -105,24 +105,21 @@ const syncTime = new Intl.DateTimeFormat('es-CO', {
   timeZone: 'America/Bogota',
 })
 
-/** Estado de la sincronización con la cuenta (debajo de "Rendimiento registrado"). */
+/**
+ * Línea discreta bajo "Rendimiento registrado". Sin errores técnicos: si la
+ * nube no responde, los parleys siguen guardados en el dispositivo y se
+ * sincronizan solos al volver la conexión.
+ */
 function CloudSyncNote({ state }: { state: CloudSyncState }) {
   if (state.kind === 'off') return null
   const text =
-    state.kind === 'connecting'
-      ? 'Sincronizando tus parleys con tu cuenta…'
-      : state.kind === 'error'
-        ? state.message
-        : `Sincronizado con tu cuenta · ${syncTime.format(state.at)}${
-            state.migrated > 0 ? ` · ${state.migrated} registros de este dispositivo subidos a la nube` : ''
-          } · igual en celular y PC`
+    state.kind === 'synced'
+      ? `Guardado en tu cuenta · ${syncTime.format(state.at)} · igual en celular y PC`
+      : state.kind === 'pending'
+        ? 'Guardado en este dispositivo · se sincroniza con tu cuenta automáticamente'
+        : 'Cargando tus parleys…'
   return (
-    <p
-      role="status"
-      className={`mt-1.5 px-1 text-[11px] leading-snug break-words ${
-        state.kind === 'error' ? 'text-amber-300' : 'text-slate-500'
-      }`}
-    >
+    <p role="status" aria-live="polite" className="mt-1.5 px-1 text-[11px] leading-snug break-words text-slate-500">
       {text}
     </p>
   )
@@ -318,6 +315,17 @@ function App({ headerActions, uid = null }: AppProps) {
   function refreshSportsData() {
     setLoadingSportsData(true)
     setDataVersion((current) => current + 1)
+  }
+
+  /** Elimina el parley y su resultado (se borra también de la nube). */
+  function deleteParley(parley: Parley) {
+    setCustomParleys((current) => current.filter((item) => item.id !== parley.id))
+    setResults((current) => {
+      if (!(parley.id in current)) return current
+      const next = { ...current }
+      delete next[parley.id]
+      return next
+    })
   }
 
   function handleResultChange(parley: Parley, status: ParleyResultStatus) {
@@ -708,6 +716,7 @@ function App({ headerActions, uid = null }: AppProps) {
                   autoNotes={autoNotes}
                   legStates={legStates}
                   onResultChange={handleResultChange}
+                  onDelete={deleteParley}
                 />
               ))
             )}

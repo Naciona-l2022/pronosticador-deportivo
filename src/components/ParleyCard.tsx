@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { Parley, ParleyResultStatus, Sport } from '../types'
 import {
   formatCurrency,
@@ -27,6 +28,44 @@ interface ParleyCardProps {
   autoNote?: string
   legStates: ReadonlyMap<string, LegMatchState>
   onResultChange: (status: ParleyResultStatus) => void
+  /** Elimina el parley (y su resultado) de la cuenta. */
+  onDelete?: () => void
+}
+
+/** Botón "Eliminar" con confirmación en línea (sin diálogos del navegador). */
+function DeleteParley({ title, onDelete }: { title: string; onDelete: () => void }) {
+  const [confirming, setConfirming] = useState(false)
+  if (!confirming) {
+    return (
+      <button
+        type="button"
+        onClick={() => setConfirming(true)}
+        aria-label={`Eliminar ${title}`}
+        className="text-[11px] font-semibold text-slate-500 transition-colors hover:text-rose-300 focus-visible:ring-2 focus-visible:ring-rose-400/40 focus-visible:outline-none"
+      >
+        Eliminar
+      </button>
+    )
+  }
+  return (
+    <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 text-[11px]" role="group" aria-label="Confirmar eliminación">
+      <span className="text-slate-400">¿Eliminar este parley y su resultado?</span>
+      <button
+        type="button"
+        onClick={onDelete}
+        className="rounded-md border border-rose-400/40 px-2 py-0.5 font-semibold text-rose-200 hover:bg-rose-500/15"
+      >
+        Sí, eliminar
+      </button>
+      <button
+        type="button"
+        onClick={() => setConfirming(false)}
+        className="rounded-md border border-line px-2 py-0.5 font-semibold text-slate-300 hover:bg-white/[0.05]"
+      >
+        Cancelar
+      </button>
+    </div>
+  )
 }
 
 function SportChip({ sport }: { sport: Sport }) {
@@ -49,6 +88,7 @@ export function ParleyCard({
   autoNote,
   legStates,
   onResultChange,
+  onDelete,
 }: ParleyCardProps) {
   const { totalOdds, riskLevel: risk } = calculateParley(parley.legs)
   const payout = calculatePayout(stake, totalOdds)
@@ -214,6 +254,11 @@ export function ParleyCard({
               <span className="font-semibold">Detectado automáticamente</span> por
               resultados finalizados · {autoNote}. Puedes corregirlo con los botones.
             </p>
+          ) : null}
+          {onDelete ? (
+            <div className="mt-2 flex justify-end">
+              <DeleteParley title={parley.title} onDelete={onDelete} />
+            </div>
           ) : null}
         </div>
 
