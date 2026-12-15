@@ -70,6 +70,14 @@ interface RiskMeta {
   surfaceClass: string
   /** Anillo para estados activos. */
   ringClass: string
+  /** Cabecera de tarjeta identificada por el color del tramo. */
+  headerClass: string
+  /** Borde translúcido teñido del tramo. */
+  borderClass: string
+  /** Resplandor suave del tramo. */
+  glowClass: string
+  /** Pastilla de filtro activa (iluminada). */
+  activePillClass: string
 }
 
 export const RISK_META: Record<RiskLevel, RiskMeta> = {
@@ -79,12 +87,16 @@ export const RISK_META: Record<RiskLevel, RiskMeta> = {
     shortLabel: 'Moderada',
     range: '2.00x – 3.00x',
     description: 'Pocas patas y favoritos con respaldo. La base del portafolio.',
-    badgeClass: 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300',
-    dotClass: 'bg-emerald-400',
+    badgeClass: 'border-emerald-500/35 bg-emerald-500/[0.12] text-emerald-300 shadow-[0_0_14px_-4px_rgb(16_185_129_/_0.55)]',
+    dotClass: 'bg-emerald-400 shadow-[0_0_6px_rgb(16_185_129_/_0.9)]',
     textClass: 'text-emerald-300',
-    barClass: 'bg-emerald-400',
-    surfaceClass: 'from-emerald-400/[0.07]',
-    ringClass: 'ring-emerald-400/40',
+    barClass: 'bg-emerald-500',
+    surfaceClass: 'from-emerald-500/[0.08]',
+    ringClass: 'ring-emerald-500/40',
+    headerClass: 'border-emerald-500/20 bg-gradient-to-r from-emerald-500/[0.14] via-emerald-500/[0.05] to-transparent',
+    borderClass: 'border-emerald-500/20 hover:border-emerald-500/40',
+    glowClass: 'glow-win',
+    activePillClass: 'border-emerald-500/45 bg-emerald-500/[0.14] text-emerald-200 shadow-[0_0_18px_-4px_rgb(16_185_129_/_0.6)]',
   },
   riesgo: {
     id: 'riesgo',
@@ -92,12 +104,16 @@ export const RISK_META: Record<RiskLevel, RiskMeta> = {
     shortLabel: 'Riesgo',
     range: '5.00x – 10.00x',
     description: 'Combinadas con valor de mercado. Más patas, más volatilidad.',
-    badgeClass: 'border-amber-400/30 bg-amber-400/10 text-amber-300',
-    dotClass: 'bg-amber-400',
+    badgeClass: 'border-amber-500/35 bg-amber-500/[0.12] text-amber-300 shadow-[0_0_14px_-4px_rgb(245_158_11_/_0.55)]',
+    dotClass: 'bg-amber-400 shadow-[0_0_6px_rgb(245_158_11_/_0.9)]',
     textClass: 'text-amber-300',
-    barClass: 'bg-amber-400',
-    surfaceClass: 'from-amber-400/[0.07]',
-    ringClass: 'ring-amber-400/40',
+    barClass: 'bg-amber-500',
+    surfaceClass: 'from-amber-500/[0.08]',
+    ringClass: 'ring-amber-500/40',
+    headerClass: 'border-amber-500/20 bg-gradient-to-r from-amber-500/[0.14] via-amber-500/[0.05] to-transparent',
+    borderClass: 'border-amber-500/20 hover:border-amber-500/40',
+    glowClass: 'glow-risk',
+    activePillClass: 'border-amber-500/45 bg-amber-500/[0.14] text-amber-200 shadow-[0_0_18px_-4px_rgb(245_158_11_/_0.6)]',
   },
   super_riesgo: {
     id: 'super_riesgo',
@@ -105,12 +121,16 @@ export const RISK_META: Record<RiskLevel, RiskMeta> = {
     shortLabel: 'Súper riesgo',
     range: '10.00x+',
     description: 'Cuotas altas con alta varianza. Solo para tickets pequeños.',
-    badgeClass: 'border-rose-400/30 bg-rose-400/10 text-rose-300',
-    dotClass: 'bg-rose-400',
-    textClass: 'text-rose-300',
-    barClass: 'bg-rose-400',
-    surfaceClass: 'from-rose-400/[0.07]',
-    ringClass: 'ring-rose-400/40',
+    badgeClass: 'border-red-500/35 bg-red-500/[0.12] text-red-300 shadow-[0_0_14px_-4px_rgb(239_68_68_/_0.55)]',
+    dotClass: 'bg-red-400 shadow-[0_0_6px_rgb(239_68_68_/_0.9)]',
+    textClass: 'text-red-300',
+    barClass: 'bg-red-500',
+    surfaceClass: 'from-red-500/[0.08]',
+    ringClass: 'ring-red-500/40',
+    headerClass: 'border-red-500/20 bg-gradient-to-r from-red-500/[0.14] via-red-500/[0.05] to-transparent',
+    borderClass: 'border-red-500/20 hover:border-red-500/40',
+    glowClass: 'glow-ruby',
+    activePillClass: 'border-red-500/45 bg-red-500/[0.14] text-red-200 shadow-[0_0_18px_-4px_rgb(239_68_68_/_0.6)]',
   },
 }
 

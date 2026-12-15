@@ -13,7 +13,7 @@ export function EmptyState({
   message = 'Prueba con otro deporte, un rango de riesgo distinto o un término de búsqueda más corto.',
 }: EmptyStateProps) {
   return (
-    <div className="mt-10 flex flex-col items-center justify-center rounded-xl border border-dashed border-line bg-panel/40 px-6 py-16 text-center">
+    <div className="mt-10 flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/10 bg-white/[0.02] px-6 py-16 text-center">
       <div className="grid h-14 w-14 place-items-center rounded-xl border border-line bg-base/60 text-slate-500">
         <FilterIcon className="h-6 w-6" />
       </div>

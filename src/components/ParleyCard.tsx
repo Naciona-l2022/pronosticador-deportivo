@@ -141,16 +141,12 @@ export function ParleyCard({
   return (
     <article
       aria-label={`${parley.title}, cuota total ${formatOdds(totalOdds)}, montos en pesos colombianos`}
-      className="group flex h-full flex-col overflow-hidden rounded-xl border border-line bg-panel transition-colors duration-200 hover:border-white/15"
+      className={`card-premium group flex h-full min-w-0 flex-col overflow-hidden rounded-2xl border transition-all duration-300 hover:-translate-y-0.5 ${RISK_META[risk].borderClass}`}
     >
       <div
-        className={`h-0.5 w-full ${RISK_META[risk].barClass} opacity-60`}
-        aria-hidden="true"
-      />
-
-      <div className="flex flex-1 flex-col p-4 sm:p-5">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-1.5">
+        className={`flex min-w-0 items-start justify-between gap-2 border-b px-3.5 py-2.5 sm:px-5 ${RISK_META[risk].headerClass}`}
+      >
+          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
             {sports.map((sport) => (
               <SportChip key={sport} sport={sport} />
             ))}
@@ -170,10 +166,11 @@ export function ParleyCard({
               {source.label}
             </span>
           </div>
-          <RiskBadge level={risk} fit={assignment.fit} />
-        </div>
+          <RiskBadge level={risk} fit={assignment.fit} className="shrink-0" />
+      </div>
 
-        <h3 className="mt-3 text-[16px] leading-snug font-semibold text-white">
+      <div className="flex min-w-0 flex-1 flex-col p-3.5 sm:p-5">
+        <h3 className="text-[16px] leading-snug font-semibold tracking-tight break-words text-white">
           {parley.title}
         </h3>
         <ParleyDayLine parley={parley} todayKey={todayKey} />
@@ -181,21 +178,24 @@ export function ParleyCard({
           <p className="mt-1 text-[11px] leading-snug break-words text-slate-400">{fitNote}</p>
         ) : null}
 
-        <div className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] items-end gap-4 border-y border-line/70 py-4">
+        <div className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] items-end gap-4 border-y border-white/[0.06] py-4">
           <div>
             <p className="text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">
               Cuota total
             </p>
-            <p className="mt-1 text-[30px] leading-none font-semibold tracking-tight text-white tabular-nums">
-              {totalOdds.toFixed(2)}
-              <span className="text-acid">x</span>
+            <p
+              className={`mt-1 font-mono text-[30px] leading-none font-bold tracking-tight tabular-nums sm:text-[32px] ${RISK_META[risk].textClass}`}
+              style={{ textShadow: '0 0 22px currentColor' }}
+            >
+              <span className="text-white">{totalOdds.toFixed(2)}</span>
+              <span className="text-[0.7em]">x</span>
             </p>
           </div>
           <ConfidenceMeter confidence={parley.confidence} />
         </div>
 
         <div className="mt-3 grid grid-cols-2 gap-2">
-          <div className="rounded-lg border border-line/70 bg-white/[0.025] px-2.5 py-2">
+          <div className="rounded-xl border border-white/[0.06] bg-white/[0.025] px-2.5 py-2">
             <p className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
               Origen de las patas
             </p>
@@ -212,7 +212,7 @@ export function ParleyCard({
             </p>
           </div>
           <div
-            className="rounded-lg border border-line/70 bg-white/[0.025] px-2.5 py-2"
+            className="rounded-xl border border-white/[0.06] bg-white/[0.025] px-2.5 py-2"
             title="Producto de 1 / cuota de cada pata (= 1 / cuota total)"
           >
             <p className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
@@ -224,29 +224,32 @@ export function ParleyCard({
           </div>
         </div>
 
-        <div className="mt-3 grid grid-cols-3 overflow-hidden rounded-xl border border-line/80 bg-base/40">
+        <div className="mt-3 grid grid-cols-3 overflow-hidden rounded-xl border border-white/[0.08] bg-black/30 shadow-[inset_0_1px_0_rgb(255_255_255_/_0.04)]">
           <div className="px-2.5 py-2.5">
             <p className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
               Inversión
             </p>
-            <p className="mt-0.5 font-mono text-[12px] font-semibold text-slate-300">
+            <p className="mt-0.5 truncate font-mono text-[12px] font-bold text-slate-300 tabular-nums sm:text-[13px]">
               {formatCurrency(payout.stake)}
             </p>
           </div>
-          <div className="border-x border-line/70 px-2.5 py-2.5">
+          <div className="border-x border-white/[0.06] px-2.5 py-2.5">
             <p className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
               Retorno
             </p>
-            <p className="mt-0.5 font-mono text-[12px] font-semibold text-white">
+            <p className="mt-0.5 truncate font-mono text-[12px] font-bold text-white tabular-nums sm:text-[13px]">
               {formatCurrency(payout.payout)}
             </p>
           </div>
-          <div className="px-2.5 py-2.5">
-            <p className="text-[10.5px] font-semibold tracking-[0.1em] text-muted uppercase">
+          <div className="bg-emerald-500/[0.06] px-2.5 py-2.5">
+            <p className="text-[10.5px] font-semibold tracking-[0.1em] text-emerald-300/80 uppercase">
               Ganancia
             </p>
-            <p className="mt-0.5 font-mono text-[12px] font-semibold text-acid">
-              {formatSignedCurrency(payout.profit)}
+            <p className="mt-0.5 flex flex-wrap items-baseline gap-x-1 font-mono text-[12px] font-bold text-emerald-300 tabular-nums sm:text-[13px]">
+              <span style={{ textShadow: '0 0 14px rgb(16 185 129 / 0.45)' }}>
+                {formatSignedCurrency(payout.profit)}
+              </span>
+              <span className="text-[9.5px] font-semibold text-emerald-300/60">COP</span>
             </p>
           </div>
         </div>
@@ -290,7 +293,7 @@ export function ParleyCard({
           </p>
         </div>
 
-        <div className="mt-4 rounded-xl border border-line/60 bg-white/[0.025] p-3">
+        <div className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.025] p-3">
           <p className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.06em] text-muted uppercase">
             <SearchIcon className="h-3.5 w-3.5 text-acid/80" />
             Investigación
@@ -320,7 +323,7 @@ export function ParleyCard({
               {parley.legs.length} patas · {formatOdds(totalOdds)}
             </p>
           </div>
-          <ul className="mt-2 divide-y divide-line/60 overflow-hidden rounded-xl border border-line/70 bg-base/30">
+          <ul className="mt-2 divide-y divide-white/[0.06] overflow-hidden rounded-xl border border-white/[0.08] bg-black/20">
             {parley.legs.map((leg, index) => (
               <ParleyLegItem
                 key={leg.id}

@@ -16,7 +16,7 @@ export function BrandMark({ size = 'md' }: { size?: BrandSize }) {
       width={192}
       height={192}
       decoding="async"
-      className={`${SIZE_CLASS[size].image} shrink-0 rounded-lg object-contain ring-1 ring-white/10`}
+      className={`${SIZE_CLASS[size].image} shrink-0 rounded-xl object-contain shadow-[0_0_20px_-6px_rgb(245_197_66_/_0.55)] ring-1 ring-gold/25`}
     />
   )
 }
@@ -25,9 +25,9 @@ export function BrandMark({ size = 'md' }: { size?: BrandSize }) {
 export function BrandName({ size = 'md' }: { size?: BrandSize }) {
   return (
     <span
-      className={`${SIZE_CLASS[size].name} leading-none font-bold tracking-tight text-white`}
+      className={`${SIZE_CLASS[size].name} leading-none font-bold tracking-tight text-white text-glow-white`}
     >
-      Gana<span className="text-[#f5c542]">Play</span>
+      Gana<span className="bg-gradient-to-b from-[#ffe08a] to-gold bg-clip-text text-transparent text-glow-gold">Play</span>
     </span>
   )
 }

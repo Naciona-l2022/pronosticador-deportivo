@@ -698,7 +698,7 @@ export function MatchCenter({
   return (
     <section
       aria-labelledby="centro-partidos-titulo"
-      className="mt-6 overflow-hidden rounded-xl border border-line bg-panel"
+      className="mt-6 min-w-0 overflow-hidden rounded-2xl border card-premium"
     >
       <div className="flex items-center gap-3 p-3.5 sm:p-4">
         <button
@@ -910,7 +910,7 @@ export function MatchCenter({
                     onTicketRequest(pendingSwap, 'replace')
                     setPendingSwap(null)
                   }}
-                  className="h-8 rounded-lg bg-acid px-3 text-[11.5px] font-bold text-black hover:bg-[#e2ff7a]"
+                  className="h-8 rounded-lg bg-acid px-3 text-[11.5px] font-bold text-black hover:bg-[#8cc2ff]"
                 >
                   Vaciar parley y agregar
                 </button>

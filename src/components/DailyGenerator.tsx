@@ -72,7 +72,7 @@ export function DailyGenerator({
   return (
     <section
       aria-label="Generador automático de parleys"
-      className="mt-6 overflow-hidden rounded-xl border border-line bg-panel"
+      className="mt-6 min-w-0 overflow-hidden rounded-2xl border card-premium"
     >
       <div className="flex flex-wrap items-center gap-3 p-3.5 sm:p-4">
         <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-white/[0.03] text-slate-300">

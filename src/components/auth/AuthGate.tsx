@@ -120,12 +120,12 @@ export function AuthGate({ children }: AuthGateProps) {
   }
 
   const headerActions = (
-    <div className="flex items-center gap-1.5">
+    <div className="flex min-w-0 flex-wrap items-center gap-1.5">
       {isSuperadmin ? (
         <button
           type="button"
           onClick={() => setAdminOpen(true)}
-          className="h-9 rounded-lg border border-acid/35 bg-acid/10 px-3 text-[12px] font-semibold text-acid transition-colors hover:bg-acid/20 focus-visible:ring-2 focus-visible:ring-acid/40 focus-visible:outline-none"
+          className="h-8 rounded-full border border-gold/40 bg-gradient-to-r from-gold/[0.12] to-emerald-500/[0.08] px-3 text-[11.5px] font-semibold text-[#ffe08a] shadow-[0_0_16px_-6px_rgb(245_197_66_/_0.7)] transition-all hover:border-gold/70 hover:shadow-[0_0_20px_-4px_rgb(245_197_66_/_0.8)] focus-visible:ring-2 focus-visible:ring-gold/50 focus-visible:outline-none sm:h-9 sm:text-[12px]"
         >
           Administrar usuarios
         </button>
@@ -134,7 +134,7 @@ export function AuthGate({ children }: AuthGateProps) {
         type="button"
         onClick={signOut}
         title={user.email ?? undefined}
-        className="h-9 rounded-lg border border-line px-3 text-[12px] font-semibold text-slate-300 transition-colors hover:bg-white/[0.05] hover:text-white focus-visible:ring-2 focus-visible:ring-acid/40 focus-visible:outline-none"
+        className="glass h-8 rounded-full border border-white/10 px-3 text-[11.5px] font-semibold text-slate-300 shadow-[inset_0_1px_0_rgb(255_255_255_/_0.06)] transition-colors hover:border-white/20 hover:bg-white/[0.06] hover:text-white focus-visible:ring-2 focus-visible:ring-acid/40 focus-visible:outline-none sm:h-9 sm:text-[12px]"
       >
         Cerrar sesión
       </button>

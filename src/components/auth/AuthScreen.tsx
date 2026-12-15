@@ -63,7 +63,7 @@ export function AuthScreen() {
           </p>
         </div>
 
-        <div className="mt-6 overflow-hidden rounded-xl border border-line bg-panel">
+        <div className="mt-6 min-w-0 overflow-hidden rounded-2xl border card-premium">
           <div role="tablist" aria-label="Acceso" className="grid grid-cols-2 border-b border-line">
             {(
               [

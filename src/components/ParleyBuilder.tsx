@@ -293,7 +293,7 @@ export function ParleyBuilder({
   return (
     <div
       id="armar-parley"
-      className="mt-6 scroll-mt-28 overflow-hidden rounded-xl border border-line bg-panel"
+      className="mt-6 scroll-mt-28 min-w-0 overflow-hidden rounded-2xl border card-premium"
     >
       <button
         type="button"
@@ -640,7 +640,7 @@ export function ParleyBuilder({
                   <p className="text-[10px] font-semibold tracking-[0.1em] text-muted uppercase">
                     Ganancia
                   </p>
-                  <p className="mt-0.5 font-mono text-[11px] font-semibold text-acid">
+                  <p className="mt-0.5 font-mono text-[11px] font-bold text-emerald-300 tabular-nums">
                     {missingOdds > 0 ? '—' : formatSignedCurrency(payout.profit)}
                   </p>
                 </div>

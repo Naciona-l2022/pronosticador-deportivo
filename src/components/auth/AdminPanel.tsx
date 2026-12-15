@@ -80,7 +80,7 @@ export function AdminPanel({ currentUid, onClose }: AdminPanelProps) {
         role="dialog"
         aria-modal="true"
         aria-labelledby="admin-users-title"
-        className="w-full max-w-4xl overflow-hidden rounded-xl border border-line bg-panel shadow-2xl"
+        className="w-full max-w-4xl min-w-0 overflow-hidden rounded-2xl border card-premium shadow-2xl"
       >
         <header className="flex items-center gap-3 border-b border-line px-4 py-3">
           <div className="min-w-0 flex-1">

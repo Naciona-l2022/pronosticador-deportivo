@@ -49,7 +49,7 @@ export function RiskSection({
           {meta.label}
         </h2>
         <span
-          className={`rounded-md border px-2 py-0.5 font-mono text-[11.5px] font-semibold ${meta.badgeClass}`}
+          className={`rounded-full border px-2.5 py-0.5 font-mono text-[11.5px] tabular-nums font-semibold ${meta.badgeClass}`}
         >
           {meta.range}
         </span>

@@ -648,10 +648,10 @@ function App({ headerActions, uid = null }: AppProps) {
 
   return (
     // overflow-x-hidden: en celular nada puede empujar la página a lo ancho.
-    <div className="relative min-h-screen overflow-x-hidden">
+    <div className="relative min-h-screen overflow-x-hidden supports-[overflow:clip]:overflow-x-clip">
       <div
         aria-hidden="true"
-        className="pointer-events-none fixed inset-x-0 top-0 z-0 h-[420px] bg-gradient-to-b from-white/[0.025] to-transparent"
+        className="pointer-events-none fixed inset-x-0 top-0 z-0 h-[420px] bg-gradient-to-b from-acid/[0.035] to-transparent"
       />
 
       <div className="relative z-10 flex min-h-screen min-w-0 flex-col">
@@ -665,7 +665,7 @@ function App({ headerActions, uid = null }: AppProps) {
           actions={headerActions}
         />
 
-        <main className="mx-auto w-full max-w-[1400px] min-w-0 flex-1 px-4 pb-4 break-words sm:px-6">
+        <main className="mx-auto w-full max-w-[1400px] min-w-0 flex-1 px-3 pb-4 break-words sm:px-6">
           <Hero
             counts={riskCounts}
             activeRisk={filters.risk}
@@ -885,10 +885,10 @@ function DayViewTabs({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(view)}
-            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border px-3 text-[12.5px] font-semibold whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none ${
+            className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-semibold whitespace-nowrap transition-all focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none ${
               active
-                ? 'border-white/15 bg-white/[0.08] text-white'
-                : 'border-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
+                ? 'border-acid/45 bg-acid/[0.12] text-white pill-glow'
+                : 'border-white/[0.08] bg-white/[0.02] text-slate-400 hover:border-white/15 hover:text-slate-200'
             }`}
           >
             {DAY_VIEW_LABEL[view]}

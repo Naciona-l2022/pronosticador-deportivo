@@ -23,13 +23,13 @@ const SPORT_OPTIONS: { id: SportFilter; label: string }[] = [
 
 const STAKE_PRESETS = [10000, 20000, 50000]
 
-function pillClass(active: boolean): string {
+function pillClass(active: boolean, activeClass = 'border-acid/45 bg-acid/[0.12] text-white pill-glow'): string {
   return [
-    'inline-flex shrink-0 items-center gap-1.5 rounded-md border px-3 py-1.5 text-[12.5px] font-medium transition-colors duration-150 outline-none',
+    'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-all duration-200 outline-none sm:px-3 sm:py-1.5 sm:text-[12.5px]',
     'focus-visible:ring-2 focus-visible:ring-acid/40',
     active
-      ? 'border-white/15 bg-white/[0.08] text-white'
-      : 'border-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-200',
+      ? activeClass
+      : 'border-white/[0.08] bg-white/[0.02] text-slate-400 hover:border-white/15 hover:bg-white/[0.05] hover:text-slate-200',
   ].join(' ')
 }
 
@@ -45,13 +45,17 @@ export function Header({
   const activeStake = Number.parseFloat(stakeInput)
 
   return (
-    <header className="relative z-40 border-b border-line bg-base/90 backdrop-blur-md lg:sticky lg:top-0">
-      <div className="mx-auto w-full max-w-[1400px] px-4 sm:px-6">
+    <header className="glass relative z-40 border-b border-white/[0.08] shadow-[0_10px_30px_-18px_rgb(0_0_0_/_0.9)] lg:sticky lg:top-0">
+      <div
+        className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-gold/30 to-transparent"
+        aria-hidden="true"
+      />
+      <div className="mx-auto w-full max-w-[1400px] min-w-0 px-3 sm:px-6">
         {/* Fila superior: marca + monto base */}
         <div className="flex min-w-0 max-w-full flex-wrap items-center justify-between gap-x-3 gap-y-3 py-3 sm:gap-x-6 sm:py-3.5">
-          <div className="flex items-center gap-2.5 sm:gap-3">
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
             <BrandMark />
-            <div>
+            <div className="min-w-0">
               <p>
                 <BrandName />
               </p>
@@ -62,21 +66,21 @@ export function Header({
           </div>
 
           <div className="flex w-full min-w-0 max-w-full flex-wrap items-center justify-start gap-2.5 sm:w-auto sm:justify-end">
-            <span className="hidden items-center gap-1.5 px-1 text-[12px] font-medium text-slate-400 md:inline-flex">
+            <span className="hidden items-center gap-1.5 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 font-mono text-[11.5px] font-medium text-slate-300 tabular-nums md:inline-flex">
               {resultCount === totalCount
                 ? `${totalCount} parleys`
                 : `${resultCount} de ${totalCount}`}
             </span>
 
-            <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 rounded-lg border border-line bg-panel py-1.5 pr-1.5 pl-2.5 sm:w-auto sm:flex-nowrap sm:py-1 sm:pr-1 sm:pl-3">
+            <div className="flex w-full min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1.5 rounded-xl border border-white/10 bg-white/[0.03] py-1.5 pr-1.5 pl-2.5 shadow-[inset_0_1px_0_rgb(255_255_255_/_0.05)] sm:w-auto sm:flex-nowrap sm:py-1 sm:pr-1 sm:pl-3">
               <label
                 htmlFor="stake-input"
-                className="shrink-0 text-[11px] font-semibold tracking-[0.06em] whitespace-nowrap text-muted uppercase"
+                className="shrink-0 text-[10.5px] font-semibold tracking-[0.12em] whitespace-nowrap text-gold/80 uppercase sm:text-[11px]"
               >
                 Monto COP
               </label>
-              <div className="flex h-8 min-w-0 shrink-0 items-center rounded-lg bg-base px-2 ring-1 ring-line transition focus-within:ring-acid/60">
-                <span className="text-sm text-muted">$</span>
+              <div className="flex h-8 min-w-0 shrink-0 items-center rounded-lg bg-black/40 px-2 ring-1 ring-white/10 transition focus-within:ring-acid/60 focus-within:shadow-[0_0_16px_-4px_rgb(94_168_255_/_0.6)]">
+                <span className="font-mono text-sm text-slate-500">$</span>
                 <input
                   id="stake-input"
                   type="number"
@@ -88,7 +92,7 @@ export function Header({
                   onFocus={(event) => event.currentTarget.select()}
                   aria-label="Monto base de la apuesta en pesos colombianos"
                   title="Monto base en pesos colombianos (COP)"
-                  className="w-20 bg-transparent text-right text-sm font-semibold text-white outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                  className="w-[4.75rem] bg-transparent text-right font-mono text-sm font-bold text-white tabular-nums outline-none sm:w-20 [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
                 />
               </div>
               <div className="flex min-w-0 max-w-full flex-wrap items-center gap-1">
@@ -100,10 +104,10 @@ export function Header({
                     aria-pressed={activeStake === preset}
                     aria-label={`Monto base ${formatCurrency(preset)} COP`}
                     title={formatCurrency(preset)}
-                    className={`h-7 shrink-0 rounded-md px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors ${
+                    className={`h-6 shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold whitespace-nowrap tabular-nums transition-all sm:h-7 sm:px-2.5 sm:py-1 sm:text-xs ${
                       activeStake === preset
-                        ? 'bg-white/10 text-white'
-                        : 'text-slate-400 hover:bg-white/5 hover:text-white'
+                        ? 'border-acid/45 bg-acid/[0.12] text-white pill-glow'
+                        : 'border-white/[0.08] bg-white/[0.02] text-slate-400 hover:border-white/20 hover:text-white'
                     }`}
                   >
                     $ {formatInteger(preset / 1000)} mil
@@ -117,10 +121,10 @@ export function Header({
         </div>
 
         {/* Fila de filtros + buscador */}
-        <div className="flex flex-col gap-2.5 border-t border-line/60 py-3 xl:flex-row xl:items-center xl:gap-5">
+        <div className="flex min-w-0 flex-col gap-2.5 border-t border-white/[0.06] py-3 xl:flex-row xl:items-center xl:gap-5">
           <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center sm:gap-4">
             <div
-              className="no-scrollbar -mx-4 flex items-center gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:px-0"
+              className="flex min-w-0 flex-wrap items-center gap-1.5"
               role="group"
               aria-label="Filtrar por deporte"
             >
@@ -150,10 +154,10 @@ export function Header({
               })}
             </div>
 
-            <span className="hidden h-5 w-px shrink-0 bg-line sm:block" aria-hidden="true" />
+            <span className="hidden h-5 w-px shrink-0 bg-white/10 sm:block" aria-hidden="true" />
 
             <div
-              className="no-scrollbar -mx-4 flex items-center gap-1.5 overflow-x-auto px-4 sm:mx-0 sm:px-0"
+              className="flex min-w-0 flex-wrap items-center gap-1.5"
               role="group"
               aria-label="Filtrar por nivel de riesgo"
             >
@@ -170,7 +174,7 @@ export function Header({
                     type="button"
                     onClick={() => onFiltersChange({ risk: option.id })}
                     aria-pressed={active}
-                    className={pillClass(active)}
+                    className={pillClass(active, meta?.activePillClass)}
                   >
                     {meta ? (
                       <span
@@ -196,7 +200,7 @@ export function Header({
               enterKeyHint="search"
               autoComplete="off"
               spellCheck={false}
-              className="h-9 w-full rounded-lg border border-line bg-panel pr-9 pl-9 text-[13px] text-white outline-none transition placeholder:text-slate-500 focus:border-white/25 focus:ring-2 focus:ring-acid/15 [&::-webkit-search-cancel-button]:hidden"
+              className="h-9 w-full rounded-full border border-white/10 bg-white/[0.03] pr-9 pl-9 text-[13px] text-white outline-none transition placeholder:text-slate-500 focus:border-white/25 focus:ring-2 focus:ring-acid/15 [&::-webkit-search-cancel-button]:hidden"
             />
             {filters.query ? (
               <button
