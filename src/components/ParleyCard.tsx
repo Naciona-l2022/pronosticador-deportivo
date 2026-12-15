@@ -21,6 +21,8 @@ interface ParleyCardProps {
   parley: Parley
   stake: number
   resultStatus: ParleyResultStatus
+  /** Presente si el estado se detectó automáticamente con resultados finalizados. */
+  autoNote?: string
   onResultChange: (status: ParleyResultStatus) => void
 }
 
@@ -41,6 +43,7 @@ export function ParleyCard({
   parley,
   stake,
   resultStatus,
+  autoNote,
   onResultChange,
 }: ParleyCardProps) {
   const { totalOdds, riskLevel: risk } = calculateParley(parley.legs)
@@ -195,6 +198,19 @@ export function ParleyCard({
             onChange={onResultChange}
             title={parley.title}
           />
+          {autoNote && resultStatus !== 'pendiente' ? (
+            <p
+              className={`mt-1.5 rounded-md border px-2 py-1.5 text-[10.5px] leading-snug ${
+                resultStatus === 'ganado'
+                  ? 'border-emerald-400/20 bg-emerald-400/[0.05] text-emerald-200/90'
+                  : 'border-rose-400/20 bg-rose-400/[0.05] text-rose-200/90'
+              }`}
+              role="status"
+            >
+              <span className="font-semibold">Detectado automáticamente</span> por
+              resultados finalizados · {autoNote}. Puedes corregirlo con los botones.
+            </p>
+          ) : null}
         </div>
 
         <div className="mt-4">

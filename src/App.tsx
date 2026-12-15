@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DailyGenerator } from './components/DailyGenerator'
 import { DataSourceNotice } from './components/DataSourceNotice'
 import { EmptyState } from './components/EmptyState'
@@ -15,6 +15,7 @@ import { PerformanceBar } from './components/PerformanceBar'
 import { RiskSection } from './components/RiskSection'
 import { exampleSelections as fallbackSelections } from './data/builderSelections'
 import { mockParleys } from './data/mockParleys'
+import { fetchFinalScores } from './services/matchCenterService'
 import {
   loadSportsData,
   type SportsDataSnapshot,
@@ -29,10 +30,15 @@ import type {
 import { formatCurrency } from './utils/format'
 import { countByRisk, filterParleys, groupByRisk } from './utils/parley'
 import { calculateParleyPayout } from './utils/parleyCalculator'
+import { evaluateParley, isSettleableLeg } from './utils/parleySettlement'
 
 const STAKE_STORAGE_KEY = 'pronosticador-pro:stake'
 const CUSTOM_PARLEYS_STORAGE_KEY = 'pronosticador-pro:custom-parleys'
 const RESULTS_STORAGE_KEY = 'pronosticador-pro:results'
+/** Parleys que el usuario liquidó o corrigió a mano: la liquidación automática no los toca. */
+const MANUAL_RESULTS_STORAGE_KEY = 'pronosticador-pro:results-manual'
+/** Cada cuánto se vuelven a buscar resultados finalizados (la caché limita el gasto de cuota). */
+const SETTLEMENT_INTERVAL_MS = 10 * 60 * 1000
 const DEFAULT_STAKE = '20000'
 const DEFAULT_FILTERS: ParleyFilters = { sport: 'todos', risk: 'todos', query: '' }
 
@@ -105,11 +111,24 @@ function readStoredResults(): Record<string, ParleyResultRecord> {
           typeof record.updatedAt === 'string'
             ? record.updatedAt
             : new Date().toISOString(),
+        origen: record.origen === 'auto' ? 'auto' : 'manual',
+        detalle: typeof record.detalle === 'string' ? record.detalle : undefined,
       }
     }
     return results
   } catch {
     return {}
+  }
+}
+
+function readManualResultIds(): string[] {
+  try {
+    const parsed: unknown = JSON.parse(
+      window.localStorage.getItem(MANUAL_RESULTS_STORAGE_KEY) ?? '[]',
+    )
+    return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'string') : []
+  } catch {
+    return []
   }
 }
 
@@ -120,6 +139,8 @@ function App() {
   const [results, setResults] = useState<Record<string, ParleyResultRecord>>(
     readStoredResults,
   )
+  const [manualResultIds, setManualResultIds] = useState<string[]>(readManualResultIds)
+  const [settlementTick, setSettlementTick] = useState(0)
   const [sportsData, setSportsData] = useState<SportsDataSnapshot | null>(null)
   const [loadingSportsData, setLoadingSportsData] = useState(true)
   const [dataVersion, setDataVersion] = useState(0)
@@ -199,6 +220,10 @@ function App() {
   }
 
   function handleResultChange(parley: Parley, status: ParleyResultStatus) {
+    // Un cambio manual manda: la liquidación automática ya no toca este parley.
+    setManualResultIds((current) =>
+      current.includes(parley.id) ? current : [...current, parley.id],
+    )
     setResults((current) => {
       if (status === 'pendiente') {
         if (!(parley.id in current)) return current
@@ -217,6 +242,7 @@ function App() {
           payout: won ? payout.payout : 0,
           profit: won ? payout.profit : -payout.stake,
           updatedAt: new Date().toISOString(),
+          origen: 'manual',
         },
       }
     })
@@ -271,6 +297,88 @@ function App() {
     } catch {
       // Sin persistencia si el navegador la bloquea.
     }
+  }, [results])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        MANUAL_RESULTS_STORAGE_KEY,
+        JSON.stringify(manualResultIds),
+      )
+    } catch {
+      // Sin persistencia si el navegador la bloquea.
+    }
+  }, [manualResultIds])
+
+  // Valores actuales para la liquidación automática (async) sin relanzarla.
+  const settlementState = useRef({ results, manualResultIds, stake })
+  useEffect(() => {
+    settlementState.current = { results, manualResultIds, stake }
+  }, [results, manualResultIds, stake])
+
+  // Liquidación automática con marcadores finales confirmados.
+  useEffect(() => {
+    const { results: currentResults, manualResultIds: manualIds } = settlementState.current
+    const candidates = allParleys.filter(
+      (parley) =>
+        !manualIds.includes(parley.id) &&
+        !(parley.id in currentResults) &&
+        parley.legs.some(isSettleableLeg),
+    )
+    if (candidates.length === 0) return
+
+    let active = true
+    fetchFinalScores(candidates.flatMap((parley) => parley.legs))
+      .then((scores) => {
+        if (!active || scores.size === 0) return
+        const latest = settlementState.current
+        const updates: Record<string, ParleyResultRecord> = {}
+        for (const parley of candidates) {
+          if (latest.manualResultIds.includes(parley.id) || parley.id in latest.results) continue
+          const settlement = evaluateParley(parley.legs, scores)
+          if (settlement.status === 'pendiente') continue
+          const payout = calculateParleyPayout(parley.legs, latest.stake)
+          const won = settlement.status === 'ganado'
+          updates[parley.id] = {
+            status: settlement.status,
+            stake: payout.stake,
+            payout: won ? payout.payout : 0,
+            profit: won ? payout.profit : -payout.stake,
+            updatedAt: new Date().toISOString(),
+            origen: 'auto',
+            detalle: settlement.detail,
+          }
+        }
+        if (Object.keys(updates).length === 0) return
+        setResults((current) => {
+          const next = { ...current }
+          for (const [id, record] of Object.entries(updates)) {
+            if (!(id in next)) next[id] = record
+          }
+          return next
+        })
+      })
+      .catch(() => {
+        // Sin resultados: los parleys siguen pendientes.
+      })
+    return () => {
+      active = false
+    }
+  }, [allParleys, settlementTick])
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') setSettlementTick((value) => value + 1)
+    }, SETTLEMENT_INTERVAL_MS)
+    return () => window.clearInterval(timer)
+  }, [])
+
+  const autoNotes = useMemo(() => {
+    const notes: Record<string, string> = {}
+    for (const [id, record] of Object.entries(results)) {
+      if (record.origen === 'auto') notes[id] = record.detalle ?? 'Resultados finalizados'
+    }
+    return notes
   }, [results])
 
   const resultStatuses = useMemo(() => {
@@ -371,6 +479,7 @@ function App() {
                   parleys={section.parleys}
                   stake={stake}
                   results={resultStatuses}
+                  autoNotes={autoNotes}
                   onResultChange={handleResultChange}
                 />
               ))

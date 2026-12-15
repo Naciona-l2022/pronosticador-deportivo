@@ -84,6 +84,10 @@ export interface ParleyLeg {
    * el usuario en el constructor (no se inventa). Nunca es esDatoReal.
    */
   cuotaManual?: boolean
+  /** ID del evento en la fuente (The Odds API) para buscar su resultado final. */
+  eventoId?: string
+  /** Clave de la liga en la fuente (p. ej. soccer_epl) para consultar marcadores. */
+  ligaKey?: string
   /** Hora de inicio real (ISO) entregada por la API. Los datos de respaldo no la tienen. */
   inicio?: string
   /** URLs de escudos/insignias si la fuente las entrega. */
@@ -125,6 +129,10 @@ export interface ParleyResultRecord {
   profit: number
   /** Fecha ISO del último cambio de estado. */
   updatedAt: string
+  /** 'auto' si se liquidó con resultados finalizados; 'manual' (o ausente) si lo marcó el usuario. */
+  origen?: 'manual' | 'auto'
+  /** Explicación corta de la liquidación automática (p. ej. qué pata falló). */
+  detalle?: string
 }
 
 export type SportFilter = 'todos' | Sport

@@ -14,7 +14,14 @@
  * Todas las respuestas se guardan en sessionStorage (sin la clave de la API).
  */
 
-import type { Sport } from '../types'
+import type { ParleyLeg, Sport } from '../types'
+import {
+  isSettleableLeg,
+  legMatchKey,
+  sameTeamName,
+  type FinalScore,
+} from '../utils/parleySettlement'
+import { parseEvent } from '../utils/matches'
 import { normalizeText } from '../utils/format'
 import { DAY_MS, addDays, bogotaDateKey, bogotaMidnight, weekRange } from '../utils/week'
 import { sportsDbGet } from './sportsDbClient'
@@ -1005,6 +1012,155 @@ export function loadMatchCenter(
   return () => {
     cancelled = true
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Resultados finales para liquidar parleys                            */
+/* ------------------------------------------------------------------ */
+
+/** Duración mínima antes de buscar el resultado final. */
+const MIN_MATCH_DURATION_MS: Record<Sport, number> = {
+  futbol: 110 * MIN,
+  baloncesto: 130 * MIN,
+  tenis: 60 * MIN,
+}
+const SETTLE_MARKETS = new Set<ParleyLeg['market']>(['Gana', 'Gana o Empata', 'Ambos Marcan', 'Goles'])
+/** Máximo de búsquedas en TheSportsDB por pasada (cola del plan gratuito). */
+const MAX_TSDB_SEARCHES = 12
+
+function seasonFor(iso: string): string {
+  const date = new Date(iso)
+  const year = date.getUTCFullYear()
+  return date.getUTCMonth() >= 6 ? `${year}-${year + 1}` : `${year - 1}-${year}`
+}
+
+interface PendingLeg {
+  key: string
+  leg: ParleyLeg
+  home: string
+  away: string
+  start: number
+}
+
+function matchesPending(pending: PendingLeg, home: string, away: string, start: number): boolean {
+  return (
+    Math.abs(start - pending.start) <= SAME_MATCH_WINDOW_MS &&
+    ((sameTeamName(home, pending.home) && sameTeamName(away, pending.away)) ||
+      (sameTeamName(home, pending.away) && sameTeamName(away, pending.home)))
+  )
+}
+
+/** Marcadores finales de The Odds API (/scores con daysFrom=3, en caché 20 min). */
+async function oddsFinals(pending: PendingLeg[], found: Map<string, FinalScore>) {
+  const now = Date.now()
+  const byLeague = new Map<string, PendingLeg[]>()
+  for (const item of pending) {
+    const leagueKey = item.leg.ligaKey
+    if (!leagueKey || leagueKey.startsWith('tsdb:')) continue
+    if (item.start < now - ODDS_SCORES_DAYS * DAY_MS) continue
+    byLeague.set(leagueKey, [...(byLeague.get(leagueKey) ?? []), item])
+  }
+
+  for (const [leagueKey, items] of byLeague) {
+    if (lastRemaining !== null && lastRemaining < MIN_CREDITS_FOR_SCORES) return
+    const response = await oddsGet(
+      `sports/${leagueKey}/scores`,
+      { dateFormat: 'iso', daysFrom: String(ODDS_SCORES_DAYS) },
+      TTL.scores,
+      false,
+    )
+    if (!response || !Array.isArray(response.data)) continue
+    for (const raw of response.data) {
+      if (!isRecord(raw) || raw.completed !== true || !Array.isArray(raw.scores)) continue
+      const id = text(raw.id)
+      const home = text(raw.home_team)
+      const away = text(raw.away_team)
+      const start = Date.parse(text(raw.commence_time) ?? '')
+      if (!home || !away || Number.isNaN(start)) continue
+      const rows = raw.scores.filter(isRecord)
+      const homeScore = score(rows.find((row) => text(row.name) === home)?.score)
+      const awayScore = score(rows.find((row) => text(row.name) === away)?.score)
+      if (homeScore === null || awayScore === null) continue
+      for (const item of items) {
+        if (found.has(item.key)) continue
+        if ((item.leg.eventoId && item.leg.eventoId === id) || matchesPending(item, home, away, start)) {
+          found.set(item.key, { home, away, homeScore, awayScore, source: 'The Odds API' })
+        }
+      }
+    }
+  }
+}
+
+/** Respaldo: búsqueda del partido en TheSportsDB (resultados de cualquier fecha). */
+async function sportsDbFinals(pending: PendingLeg[], found: Map<string, FinalScore>) {
+  let searches = 0
+  for (const item of pending) {
+    if (found.has(item.key) || item.leg.sport === 'tenis') continue
+    if (searches >= MAX_TSDB_SEARCHES) return
+    const query = `${item.home} vs ${item.away}`.replace(/\s+/g, '_')
+    const season = seasonFor(item.leg.inicio as string)
+    for (const path of [
+      `searchevents.php?e=${encodeURIComponent(query)}&s=${season}`,
+      `searchevents.php?e=${encodeURIComponent(query)}`,
+    ]) {
+      searches += 1
+      const payload = await tsdbGet(path, TTL.tsdbRecent, false)
+      const events = isRecord(payload) && Array.isArray(payload.event) ? payload.event : tsdbEvents(payload)
+      const hit = events.filter(isRecord).find((raw) => {
+        const status = (text(raw.strStatus) ?? '').toUpperCase()
+        const home = text(raw.strHomeTeam)
+        const away = text(raw.strAwayTeam)
+        const stamp = text(raw.strTimestamp)
+        const start = stamp ? Date.parse(/[zZ]$/.test(stamp) ? stamp : `${stamp}Z`) : Number.NaN
+        return (
+          TSDB_FINISHED.has(status) &&
+          home !== null &&
+          away !== null &&
+          !Number.isNaN(start) &&
+          score(raw.intHomeScore) !== null &&
+          score(raw.intAwayScore) !== null &&
+          matchesPending(item, home, away, start)
+        )
+      })
+      if (hit) {
+        found.set(item.key, {
+          home: text(hit.strHomeTeam) as string,
+          away: text(hit.strAwayTeam) as string,
+          homeScore: score(hit.intHomeScore) as number,
+          awayScore: score(hit.intAwayScore) as number,
+          source: 'TheSportsDB',
+        })
+        break
+      }
+    }
+  }
+}
+
+/**
+ * Marcadores FINALES confirmados para las patas indicadas, indexados con
+ * legMatchKey. Solo consulta partidos reales que ya debieron terminar y cuyos
+ * mercados se deciden con el marcador. Un partido sin final confirmado no
+ * aparece en el resultado.
+ */
+export async function fetchFinalScores(legs: ParleyLeg[]): Promise<Map<string, FinalScore>> {
+  const now = Date.now()
+  const pending = new Map<string, PendingLeg>()
+  for (const leg of legs) {
+    if (!isSettleableLeg(leg) || !SETTLE_MARKETS.has(leg.market)) continue
+    const key = legMatchKey(leg)
+    const sides = parseEvent(leg.event)
+    const start = Date.parse(leg.inicio as string)
+    if (!key || !sides || Number.isNaN(start) || pending.has(key)) continue
+    if (start + MIN_MATCH_DURATION_MS[leg.sport] > now) continue
+    pending.set(key, { key, leg, home: sides.home, away: sides.away, start })
+  }
+
+  const found = new Map<string, FinalScore>()
+  if (pending.size === 0) return found
+  const list = [...pending.values()]
+  await oddsFinals(list, found)
+  await sportsDbFinals(list, found)
+  return found
 }
 
 export const MATCH_STATUS_LABEL: Record<MatchStatus, string> = {

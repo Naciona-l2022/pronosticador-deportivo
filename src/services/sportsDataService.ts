@@ -400,6 +400,7 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
   if (!isRecord(raw)) return []
 
   const eventId = asText(raw.id)
+  const leagueKey = asText(raw.sport_key) ?? undefined
   const home = asText(raw.home_team)
   const away = asText(raw.away_team)
   const competition = asText(raw.sport_title) ?? SPORTS_META[sport].label
@@ -468,6 +469,8 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
       } · ${kickoff}`,
       investigacion: null,
       inicio: new Date(start).toISOString(),
+      eventoId: eventId,
+      ligaKey: leagueKey,
       consenso: buildConsensus(favorite.prices, h2hMedians),
       esDatoReal: true,
       fuenteDato: REAL_SOURCE,
@@ -510,6 +513,8 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
           note: `Cuota mediana de ${books} ${books === 1 ? 'casa' : 'casas'} · ${kickoff}`,
           investigacion: null,
           inicio: new Date(start).toISOString(),
+          eventoId: eventId,
+          ligaKey: leagueKey,
           consenso: buildConsensus(prices, [median(entry.over), median(entry.under)]),
           esDatoReal: true,
           fuenteDato: REAL_SOURCE,

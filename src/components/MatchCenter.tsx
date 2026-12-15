@@ -117,6 +117,8 @@ function manualLeg(match: CenterMatch, side: 'home' | 'away'): ParleyLeg {
     odds: 0,
     investigacion: null,
     inicio: match.start,
+    eventoId: match.id.startsWith('odds:') ? match.id.slice(5) : undefined,
+    ligaKey: match.leagueKey,
     escudos: {
       local: match.homeBadge ?? undefined,
       visitante: match.awayBadge ?? undefined,

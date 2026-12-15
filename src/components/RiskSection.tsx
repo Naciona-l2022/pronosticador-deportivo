@@ -7,6 +7,8 @@ interface RiskSectionProps {
   parleys: Parley[]
   stake: number
   results: Record<string, ParleyResultStatus>
+  /** Detalle de los parleys liquidados automáticamente con resultados finales. */
+  autoNotes: Record<string, string>
   onResultChange: (parley: Parley, status: ParleyResultStatus) => void
 }
 
@@ -15,6 +17,7 @@ export function RiskSection({
   parleys,
   stake,
   results,
+  autoNotes,
   onResultChange,
 }: RiskSectionProps) {
   const meta = RISK_META[level]
@@ -53,6 +56,7 @@ export function RiskSection({
             parley={parley}
             stake={stake}
             resultStatus={results[parley.id] ?? 'pendiente'}
+            autoNote={autoNotes[parley.id]}
             onResultChange={(status) => onResultChange(parley, status)}
           />
         ))}
