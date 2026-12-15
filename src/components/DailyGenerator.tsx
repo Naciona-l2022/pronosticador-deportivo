@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import type { Parley, ParleyLeg, RiskFilter, SportFilter } from '../types'
 import { RISK_ORDER, RISK_META, SPORTS_META } from '../utils/parley'
-import { generateDailyParleys } from '../utils/parleyGenerator'
+import { generateDailyParleys, todaySelections } from '../utils/parleyGenerator'
+import { formatLongDay } from '../utils/week'
 import { PlusIcon, SparklesIcon } from './icons'
 
 interface DailyGeneratorProps {
@@ -31,10 +32,10 @@ export function DailyGenerator({
 }: DailyGeneratorProps) {
   const [message, setMessage] = useState<GeneratorMessage | null>(null)
   const [loading, setLoading] = useState(false)
-  const scopedCount =
-    sport === 'todos'
-      ? selections.length
-      : selections.filter((selection) => selection.sport === sport).length
+  const scoped =
+    sport === 'todos' ? selections : selections.filter((selection) => selection.sport === sport)
+  // Solo cuentan partidos reales de hoy (hora de Colombia) que aún no empiezan.
+  const today = todaySelections(scoped)
   const risks = risk === 'todos' ? RISK_ORDER : [risk]
   const sportLabel = sport === 'todos' ? 'todos los deportes' : SPORTS_META[sport].label
 
@@ -65,7 +66,8 @@ export function DailyGenerator({
     setMessage({ text: result.message, tone: 'warning' })
   }
 
-  const disabled = scopedCount < 2 || loading
+  const disabled = loading
+  const excluded = today.withoutDate + today.otherDay + today.started
 
   return (
     <section
@@ -82,10 +84,27 @@ export function DailyGenerator({
             Parleys del día
           </p>
           <p className="mt-0.5 text-[12px] leading-snug text-slate-400">
-            Arma propuestas en{' '}
-            {risks.map((level) => RISK_META[level].shortLabel).join(', ')} con{' '}
-            {scopedCount} selecciones de {sportLabel}. No mezcla patas
-            contradictorias del mismo partido.
+            Solo partidos reales de hoy, {formatLongDay(today.todayKey)} (hora de
+            Colombia), que aún no empiezan:{' '}
+            <span className="font-semibold text-slate-200">
+              {today.events === 1 ? '1 partido' : `${today.events} partidos`} ·{' '}
+              {today.selections.length === 1
+                ? '1 selección'
+                : `${today.selections.length} selecciones`}
+            </span>{' '}
+            de {sportLabel} para{' '}
+            {risks.map((level) => RISK_META[level].shortLabel).join(', ')}. Una pata por
+            partido.
+            {excluded > 0 ? (
+              <span className="text-slate-500">
+                {' '}
+                Fuera: {today.withoutDate > 0 ? `${today.withoutDate} de respaldo sin fecha` : null}
+                {today.withoutDate > 0 && today.otherDay + today.started > 0 ? ' · ' : null}
+                {today.otherDay > 0 ? `${today.otherDay} de otros días` : null}
+                {today.otherDay > 0 && today.started > 0 ? ' · ' : null}
+                {today.started > 0 ? `${today.started} ya iniciadas` : null}.
+              </span>
+            ) : null}
           </p>
         </div>
 
@@ -96,7 +115,11 @@ export function DailyGenerator({
           className="inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-acid px-3.5 text-[12.5px] sm:w-auto font-semibold text-[#0b0e13] transition-colors hover:bg-[#d3f08a] focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-slate-500"
         >
           <PlusIcon className="h-3.5 w-3.5" />
-          {loading ? 'Consultando cuotas…' : 'Generar parleys del día'}
+          {loading
+            ? 'Consultando cuotas…'
+            : today.events < 2
+              ? 'Buscar partidos de hoy'
+              : 'Generar parleys del día'}
         </button>
       </div>
 

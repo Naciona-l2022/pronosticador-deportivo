@@ -74,3 +74,24 @@ export function formatWeekLabel(startKey: string): string {
 export function formatLocalTime(iso: string): string {
   return timeLabel.format(new Date(iso))
 }
+
+const legDateFormatter = new Intl.DateTimeFormat('es-CO', {
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'America/Bogota',
+})
+
+/** Fecha y hora de un partido en hora de Colombia: "mar, 15 de dic · 15:00". */
+export function formatLegDateTime(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  const date = new Date(iso)
+  if (Number.isNaN(date.getTime())) return null
+  const parts = legDateFormatter.formatToParts(date)
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((item) => item.type === type)?.value.replace(/\.$/, '') ?? ''
+  return `${part('weekday')}, ${part('day')} de ${part('month')} · ${part('hour')}:${part('minute')}`
+}

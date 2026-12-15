@@ -1,11 +1,12 @@
 import type { LegMatchState } from '../services/matchCenterService'
 import type { FormResult, ParleyLeg } from '../types'
 import { formatOdds, formatProbability } from '../utils/format'
-import { formatKickoff, parseEvent } from '../utils/matches'
+import { parseEvent } from '../utils/matches'
+import { formatLegDateTime } from '../utils/week'
 import { alignScore, evaluateLeg } from '../utils/parleySettlement'
 import { SPORTS_META } from '../utils/parley'
 import { impliedProbability } from '../utils/parleyCalculator'
-import { ChevronDownIcon, SportIcon } from './icons'
+import { CalendarIcon, ChevronDownIcon, SportIcon } from './icons'
 import { LegCrest } from './TeamCrest'
 
 interface ParleyLegItemProps {
@@ -92,7 +93,7 @@ function MatchStatusLine({ leg, state }: { leg: ParleyLeg; state: LegMatchState 
   const base = 'inline-flex items-center gap-1 text-[10.5px] whitespace-nowrap'
 
   if (!state || state.status === 'upcoming') {
-    return <span className={`${base} text-slate-400`}>Próximo · {formatKickoff(leg.inicio)}</span>
+    return <span className={`${base} text-slate-400`}>Próximo</span>
   }
   if (state.status === 'live') {
     return (
@@ -116,7 +117,7 @@ function MatchStatusLine({ leg, state }: { leg: ParleyLeg; state: LegMatchState 
   }
   return (
     <span className={`${base} text-slate-400`} title="Ningún feed confirma el estado de este partido">
-      Sin confirmar · {formatKickoff(leg.inicio)}
+      Sin confirmar
     </span>
   )
 }
@@ -179,11 +180,30 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
             </span>
           </div>
 
-          {leg.inicio ? (
-            <div className="mt-1">
-              <MatchStatusLine leg={leg} state={matchState} />
-            </div>
-          ) : null}
+          {/* Fecha y hora del partido (hora de Colombia), siempre visibles. */}
+          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            {leg.inicio ? (
+              <>
+                <time
+                  dateTime={leg.inicio}
+                  className="inline-flex items-center gap-1 text-[10.5px] font-semibold whitespace-nowrap text-slate-200"
+                  title="Fecha y hora del partido (hora de Colombia)"
+                >
+                  <CalendarIcon className="h-3 w-3 text-slate-400" />
+                  {formatLegDateTime(leg.inicio)}
+                </time>
+                <MatchStatusLine leg={leg} state={matchState} />
+              </>
+            ) : (
+              <span
+                className="inline-flex items-center gap-1 text-[10.5px] whitespace-nowrap text-slate-500"
+                title="Dato de respaldo: no corresponde a un partido real con fecha"
+              >
+                <CalendarIcon className="h-3 w-3" />
+                Sin fecha · dato de respaldo
+              </span>
+            )}
+          </div>
 
           <p className="mt-1 text-[11.5px] leading-snug text-slate-300">{leg.selection}</p>
 

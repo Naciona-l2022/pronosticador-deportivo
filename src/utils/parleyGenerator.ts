@@ -15,6 +15,7 @@ import {
   combinedImpliedProbability,
   impliedProbability,
 } from './parleyCalculator'
+import { bogotaDateKey, formatLegDateTime } from './week'
 
 /** Orden en el que se generan las propuestas. */
 export const GENERATOR_RISK_ORDER: RiskLevel[] = [
@@ -89,6 +90,51 @@ export interface GenerateDailyParleysOptions {
   sport?: SportFilter
   /** Limita la generación a un rango de riesgo. */
   risk?: RiskFilter
+  /** Momento actual (para pruebas). Por defecto, Date.now(). */
+  now?: number
+}
+
+/** Selecciones aptas para el parley del día y cuántas se descartaron. */
+export interface TodayPool {
+  /** Selecciones con cuota real de partidos de HOY que aún no empiezan. */
+  selections: ParleyLeg[]
+  /** Partidos distintos de hoy por jugar. */
+  events: number
+  /** Fecha de hoy (Bogotá) como 'YYYY-MM-DD'. */
+  todayKey: string
+  /** Descartadas: datos de respaldo sin fecha / cuota manual. */
+  withoutDate: number
+  /** Descartadas: partidos de otro día. */
+  otherDay: number
+  /** Descartadas: partidos de hoy que ya empezaron o terminaron. */
+  started: number
+}
+
+/**
+ * Filtro estricto del parley del día: solo partidos reales (cuota de la API y
+ * hora de inicio conocida) que se juegan HOY en hora de Colombia
+ * (America/Bogota) y que todavía no han empezado. Los datos de respaldo no
+ * tienen fecha, así que nunca entran como "partidos de hoy".
+ */
+export function todaySelections(selections: ParleyLeg[], now = Date.now()): TodayPool {
+  const todayKey = bogotaDateKey(now)
+  const pool: TodayPool = { selections: [], events: 0, todayKey, withoutDate: 0, otherDay: 0, started: 0 }
+  const events = new Set<string>()
+  for (const selection of selections) {
+    const start = selection.inicio ? Date.parse(selection.inicio) : Number.NaN
+    if (!selection.esDatoReal || selection.cuotaManual || Number.isNaN(start)) {
+      pool.withoutDate += 1
+    } else if (bogotaDateKey(start) !== todayKey) {
+      pool.otherDay += 1
+    } else if (start <= now) {
+      pool.started += 1
+    } else {
+      pool.selections.push(selection)
+      events.add(normalizeText(selection.event))
+    }
+  }
+  pool.events = events.size
+  return pool
 }
 
 export interface GeneratedParleysResult {
@@ -267,11 +313,13 @@ function legFinding(leg: ParleyLeg): string {
   const label = `${leg.selection} (${leg.market} ${leg.line})`
   if (leg.esDatoReal) {
     const consensus = leg.consenso
+    const when = formatLegDateTime(leg.inicio)
+    const prefix = when ? `Cuota real · ${when}` : 'Cuota real'
     return consensus
-      ? `En vivo · ${label}: prob. implícita ${formatProbability(
+      ? `${prefix} · ${label}: prob. implícita ${formatProbability(
           impliedProbability(leg.odds),
         )}, ${consensus.casas} casas, dispersión ${consensus.dispersion.toFixed(1)}%.`
-      : `En vivo · ${label}: prob. implícita ${formatProbability(
+      : `${prefix} · ${label}: prob. implícita ${formatProbability(
           impliedProbability(leg.odds),
         )}.`
   }
@@ -303,9 +351,9 @@ function buildProposal(combo: Combo, index: number, title: string): Parley {
       RISK_META[risk].range
     }). Combina ${sports
       .map((sport) => SPORTS_META[sport].label)
-      .join(', ')} sin repetir partido. Desglose: ${liveCount} ${
+      .join(', ')} sin repetir partido, solo con partidos reales de hoy. Desglose: ${liveCount} ${
       liveCount === 1 ? 'pata' : 'patas'
-    } en vivo y ${fallbackCount} de respaldo. Probabilidad implícita combinada: ${formatProbability(
+    } con cuota real y ${fallbackCount} de respaldo. Probabilidad implícita combinada: ${formatProbability(
       probability,
     )}. Revisa cada selección antes de apostar.`,
     research: legs.map(legFinding),
@@ -331,52 +379,60 @@ function buildTitle(combo: Combo, usedTitles: Set<string>): string {
   return title
 }
 
+/** "Hoy hay 3 partidos reales por jugar (7 selecciones)". */
+function todaySummary(pool: TodayPool, scope: string): string {
+  if (pool.events === 0) {
+    return `Hoy no hay partidos reales${scope} por jugar con cuotas disponibles`
+  }
+  const events = pool.events === 1 ? '1 partido real' : `${pool.events} partidos reales`
+  const selections =
+    pool.selections.length === 1 ? '1 selección' : `${pool.selections.length} selecciones`
+  return `Hoy hay ${events}${scope} por jugar (${selections})`
+}
+
 function buildMessage(
   added: Parley[],
   missing: RiskLevel[],
   totalCombos: number,
   risks: RiskLevel[],
   sport: SportFilter,
+  pool: TodayPool,
 ): string {
   const scope = sport === 'todos' ? '' : ` de ${SPORTS_META[sport].label}`
+  // "Moderada (…), Riesgo (…) ni Súper riesgo (…)"
+  const rangeText = (list: RiskLevel[]) => {
+    const labels = list.map((risk) => `${RISK_META[risk].shortLabel} (${RISK_META[risk].range})`)
+    return labels.length > 1 ? `${labels.slice(0, -1).join(', ')} ni ${labels.at(-1)}` : labels[0]
+  }
+  const noFiller = 'No se usan partidos de respaldo ni de otros días.'
   if (added.length === 0) {
+    if (pool.events < 2) {
+      return `${todaySummary(pool, scope)}: se necesitan al menos 2 partidos distintos de hoy para un parley. ${noFiller}`
+    }
     return totalCombos === 0
-      ? `No hay combinaciones válidas${scope} en ${risks
-          .map((risk) => RISK_META[risk].shortLabel)
-          .join(', ')}. Se necesitan al menos dos partidos distintos con cuotas que encajen en el rango.`
-      : 'No quedan combinaciones nuevas con estas selecciones. Cambia los filtros o vuelve a intentarlo más tarde.'
+      ? `${todaySummary(pool, scope)}: no alcanzan para armar ${rangeText(risks)} con sus cuotas. ${noFiller}`
+      : `${todaySummary(pool, scope)} y ya se generaron todas sus combinaciones. Vuelve a intentarlo cuando haya nuevas cuotas.`
   }
 
-  let addedText =
+  const addedText =
     added.length === 1
-      ? `Se agregó 1 propuesta nueva${scope}`
-      : `Se agregaron ${added.length} propuestas nuevas${scope}`
-  const legs = added.flatMap((parley) => parley.legs)
-  const liveLegs = legs.filter((leg) => leg.esDatoReal).length
-  const fallbackLegs = legs.length - liveLegs
-  addedText +=
-    fallbackLegs === 0
-      ? ' con cuotas en vivo'
-      : liveLegs === 0
-        ? ' con datos de respaldo'
-        : ` (${liveLegs} patas en vivo y ${fallbackLegs} de respaldo)`
+      ? `Se agregó 1 propuesta nueva${scope} con partidos reales de hoy`
+      : `Se agregaron ${added.length} propuestas nuevas${scope} con partidos reales de hoy`
+  const summary = `${todaySummary(pool, scope)}.`
 
   if (missing.length === 0) {
     return risks.length === 1
-      ? `${addedText} en ${RISK_META[risks[0]].shortLabel} (${RISK_META[risks[0]].range}).`
-      : `${addedText}: una por cada rango de riesgo. Filtra el tablero por deporte o riesgo para revisarlas.`
+      ? `${addedText} en ${rangeText(risks)}. ${summary}`
+      : `${addedText}: una por cada rango de riesgo. ${summary}`
   }
-
-  const missingText = missing
-    .map((risk) => RISK_META[risk].shortLabel)
-    .join(' y ')
-  return `${addedText}. Sin combinaciones nuevas para ${missingText}.`
+  return `${addedText}. ${summary} No alcanzan para ${rangeText(missing)}: ${noFiller.toLowerCase()}`
 }
 
 /**
- * Genera propuestas diarias a partir de las selecciones disponibles.
- * Cada parley respeta los rangos oficiales, usa una sola pata por partido y
- * puede combinar patas en vivo y de respaldo (con desglose visible).
+ * Genera los parleys del día con partidos reales de HOY (hora de Colombia)
+ * que aún no empiezan. Cada parley respeta los rangos oficiales y usa una sola
+ * pata por partido. Si los partidos de hoy no alcanzan para un rango, lo
+ * informa en vez de rellenar con datos de respaldo o de otros días.
  */
 export function generateDailyParleys({
   selections,
@@ -384,6 +440,7 @@ export function generateDailyParleys({
   perRisk,
   sport = 'todos',
   risk: riskFilter = 'todos',
+  now = Date.now(),
 }: GenerateDailyParleysOptions): GeneratedParleysResult {
   const risks =
     riskFilter === 'todos' ? GENERATOR_RISK_ORDER : [riskFilter]
@@ -391,7 +448,9 @@ export function generateDailyParleys({
     sport === 'todos'
       ? selections
       : selections.filter((selection) => selection.sport === sport)
-  const combos = findCombos(buildPool(scopedSelections))
+  // Solo partidos reales de HOY por jugar: nada de relleno sin fecha.
+  const today = todaySelections(scopedSelections, now)
+  const combos = findCombos(buildPool(today.selections))
   const usedSignatures = new Set(existingParleys.map(getParleySignature))
   const usedTitles = new Set(existingParleys.map((parley) => parley.title.trim()))
   const selected: Combo[] = []
@@ -440,6 +499,7 @@ export function generateDailyParleys({
       risks.reduce((total, risk) => total + combos[risk].length, 0),
       risks,
       sport,
+      today,
     ),
   }
 }
