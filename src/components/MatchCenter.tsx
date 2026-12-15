@@ -16,13 +16,14 @@ import {
 } from '../services/matchCenterService'
 import type { ParleyLeg, Sport, SportFilter } from '../types'
 import { formatOdds } from '../utils/format'
-import { groupMatches, parseEvent, type MatchGroup } from '../utils/matches'
+import { parseEvent } from '../utils/matches'
 import { SPORTS_META, SPORT_ORDER } from '../utils/parley'
 import {
   addDays,
   bogotaDateKey,
   formatDayChip,
   formatLocalTime,
+  formatRelativeKickoff,
   formatLongDay,
   formatWeekLabel,
   weekDays,
@@ -248,6 +249,15 @@ function SouthAmericaPanel({ leagues }: { leagues: RegionLeagueWindow[] | null }
   )
 }
 
+/** Fecha y hora local del partido: "Hoy · 13:00", "Mañana · 15:00"… */
+function KickoffLine({ start }: { start: string }) {
+  return (
+    <time dateTime={start} className="mt-0.5 block text-[10.5px] leading-tight font-semibold text-slate-300">
+      {formatRelativeKickoff(start)}
+    </time>
+  )
+}
+
 function StatusCell({ match }: { match: CenterMatch }) {
   if (match.status === 'live') {
     return (
@@ -262,23 +272,30 @@ function StatusCell({ match }: { match: CenterMatch }) {
         {match.detail ? (
           <span className="mt-0.5 block font-mono text-[11px] text-rose-200/80">{match.detail}</span>
         ) : null}
+        <KickoffLine start={match.start} />
       </div>
     )
   }
-  if (match.status === 'finished') {
-    return <span className="text-[11px] font-semibold text-slate-400">Finalizado</span>
-  }
-  if (match.status === 'postponed') {
-    return <span className="text-[11px] font-semibold text-amber-300">Aplazado</span>
+  if (match.status === 'finished' || match.status === 'postponed') {
+    return (
+      <div className="leading-tight">
+        <span
+          className={`text-[11px] font-semibold ${
+            match.status === 'finished' ? 'text-slate-400' : 'text-amber-300'
+          }`}
+        >
+          {match.status === 'finished' ? 'Finalizado' : 'Aplazado'}
+        </span>
+        <KickoffLine start={match.start} />
+      </div>
+    )
   }
   return (
     <div className="leading-tight">
       <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
         Pendiente
       </span>
-      <span className="font-mono text-[12px] font-semibold text-slate-200">
-        {formatLocalTime(match.start)}
-      </span>
+      <KickoffLine start={match.start} />
       {match.status === 'unknown' ? (
         <span className="mt-0.5 block text-[10px] text-slate-500" title="El feed no confirma el estado">
           Sin confirmar
@@ -352,7 +369,7 @@ function MatchRow({
 
   return (
     <li className="border-t border-line/50 first:border-t-0">
-      <div className="grid grid-cols-[4.25rem_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2 sm:px-4">
+      <div className="grid grid-cols-[5.25rem_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2 sm:px-4">
         <StatusCell match={match} />
         <div className="min-w-0 space-y-1">
           <TeamLine
@@ -462,54 +479,6 @@ function LeagueHeader({ name, badge, sport }: { name: string; badge: string | nu
       )}
       <span className="truncate text-[11.5px] font-semibold text-slate-300">{name}</span>
     </div>
-  )
-}
-
-/** Partidos del catálogo de respaldo: sin fecha ni marcador. */
-function BackupList({
-  groups,
-  ticketIds,
-  onPick,
-}: {
-  groups: MatchGroup[]
-  ticketIds: ReadonlySet<string>
-  onPick: (selection: ParleyLeg) => void
-}) {
-  return (
-    <ul>
-      {groups.map((match) => (
-        <li key={match.key} className="border-t border-line/50 px-3 py-2 first:border-t-0 sm:px-4">
-          <div className="flex items-center gap-2">
-            <span className="w-[4.25rem] shrink-0 text-[10.5px] text-slate-500">Sin fecha</span>
-            <span className="min-w-0 flex-1 truncate text-[12.5px] text-slate-300">{match.event}</span>
-            <span className="rounded border border-line/80 bg-white/[0.03] px-1.5 py-px text-[10px] font-semibold text-slate-400">
-              Respaldo
-            </span>
-          </div>
-          <div className="mt-1.5 flex flex-wrap gap-1.5 pl-[4.75rem]">
-            {match.selections.map((selection) => {
-              const selected = ticketIds.has(selection.id)
-              return (
-                <button
-                  key={selection.id}
-                  type="button"
-                  onClick={() => onPick(selection)}
-                  aria-pressed={selected}
-                  className={`inline-flex h-7 max-w-full items-center gap-1.5 rounded-md border px-2 text-[11px] transition ${
-                    selected
-                      ? 'border-acid/40 bg-acid/10 text-acid'
-                      : 'border-line bg-panel text-slate-300 hover:border-white/25'
-                  }`}
-                >
-                  <span className="truncate">{chipLabel(selection)}</span>
-                  <span className="shrink-0 font-mono font-semibold">{formatOdds(selection.odds)}</span>
-                </button>
-              )
-            })}
-          </div>
-        </li>
-      ))}
-    </ul>
   )
 }
 
@@ -690,22 +659,6 @@ export function MatchCenter({
     }
     return [...byDay.entries()]
   }, [shown])
-
-  const backupGroups = useMemo(
-    () =>
-      groupMatches(selections.filter((selection) => !selection.esDatoReal))[category].flatMap(
-        (league) => league.matches,
-      ),
-    [selections, category],
-  )
-  // El respaldo solo aparece si ningún feed entregó partidos del deporte. Con
-  // una liga elegida que no juega, se dice claramente (no se rellena).
-  const showBackup =
-    current !== null &&
-    !current.loading &&
-    leagueKey === 'all' &&
-    leagueMatches.length === 0 &&
-    backupGroups.length > 0
 
   const days = weekDays(weekStart)
   const sportCount = ticketLegs.length
@@ -978,20 +931,13 @@ export function MatchCenter({
           <div className="mt-2">
             {!current ? (
               <p className="px-4 py-8 text-center text-[12px] text-slate-400">Cargando agenda…</p>
-            ) : showBackup ? (
-              <div>
-                <p className="px-3 py-2 text-[11px] leading-snug text-slate-400 sm:px-4">
-                  Ningún feed entregó partidos de {SPORTS_META[category].label.toLowerCase()} esta
-                  semana. Se muestran los partidos de respaldo:{' '}
-                  <span className="text-slate-300">sin fecha ni marcador real</span>.
-                </p>
-                <BackupList groups={backupGroups} ticketIds={ticketIds} onPick={pick} />
-              </div>
             ) : visible.length === 0 ? (
               <p className="px-4 py-8 text-center text-[12px] text-slate-400">
                 {current.loading
                   ? 'Buscando partidos…'
-                  : tab === 'live'
+                  : leagueMatches.length === 0 && leagueKey === 'all'
+                    ? `Ningún feed entregó partidos de ${SPORTS_META[category].label.toLowerCase()} esta semana. No se muestran partidos de ejemplo.`
+                    : tab === 'live'
                     ? 'No hay partidos en directo en este momento.'
                     : selectedLeague?.group === 'Sudamérica'
                       ? `${selectedLeague.name} no tiene partidos programados ${

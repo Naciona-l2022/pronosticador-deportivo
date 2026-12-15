@@ -2,7 +2,7 @@ import type { LegMatchState } from '../services/matchCenterService'
 import type { FormResult, ParleyLeg } from '../types'
 import { formatOdds, formatProbability } from '../utils/format'
 import { parseEvent } from '../utils/matches'
-import { formatLegDateTime } from '../utils/week'
+import { formatRelativeKickoff } from '../utils/week'
 import { alignScore, evaluateLeg } from '../utils/parleySettlement'
 import { SPORTS_META } from '../utils/parley'
 import { impliedProbability } from '../utils/parleyCalculator'
@@ -190,17 +190,17 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
                   title="Fecha y hora del partido (hora de Colombia)"
                 >
                   <CalendarIcon className="h-3 w-3 text-slate-400" />
-                  {formatLegDateTime(leg.inicio)}
+                  {formatRelativeKickoff(leg.inicio)}
                 </time>
                 <MatchStatusLine leg={leg} state={matchState} />
               </>
             ) : (
               <span
                 className="inline-flex items-center gap-1 text-[10.5px] whitespace-nowrap text-slate-500"
-                title="Dato de respaldo: no corresponde a un partido real con fecha"
+                title="Pata guardada por una versión anterior: se busca su hora real en el calendario"
               >
                 <CalendarIcon className="h-3 w-3" />
-                Sin fecha · dato de respaldo
+                Hora por confirmar
               </span>
             )}
           </div>

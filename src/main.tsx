@@ -7,6 +7,8 @@ import { AuthGate } from './components/auth/AuthGate'
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     {/* Sin sesión aprobada no se monta la app (ni parleys ni centro de partidos). */}
-    <AuthGate>{(headerActions) => <App headerActions={headerActions} />}</AuthGate>
+    <AuthGate>
+      {(headerActions, uid) => <App key={uid} headerActions={headerActions} uid={uid} />}
+    </AuthGate>
   </StrictMode>,
 )

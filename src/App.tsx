@@ -13,8 +13,6 @@ import {
 } from './components/ParleyBuilder'
 import { PerformanceBar } from './components/PerformanceBar'
 import { RiskSection } from './components/RiskSection'
-import { exampleSelections as fallbackSelections } from './data/builderSelections'
-import { mockParleys } from './data/mockParleys'
 import {
   fetchLegStates,
   isLegacyRealLeg,
@@ -37,10 +35,46 @@ import { countByRisk, filterParleys, groupByRisk } from './utils/parley'
 import { calculateParleyPayout } from './utils/parleyCalculator'
 import { evaluateParley, isSettleableLeg, type FinalScore } from './utils/parleySettlement'
 import { RefreshIcon } from './components/icons'
+import { useCloudParleys, type CloudSyncState } from './hooks/useCloudParleys'
 
 const STAKE_STORAGE_KEY = 'pronosticador-pro:stake'
+/**
+ * Claves heredadas (antes de las cuentas): solo se leen para migrar a la
+ * nube la primera vez y luego se borran, para que otra cuenta en este mismo
+ * navegador no las herede.
+ */
 const CUSTOM_PARLEYS_STORAGE_KEY = 'pronosticador-pro:custom-parleys'
 const RESULTS_STORAGE_KEY = 'pronosticador-pro:results'
+
+/** Copia local por usuario (respaldo offline de lo que hay en Firestore). */
+function userStorageKeys(uid: string | null) {
+  return uid
+    ? {
+        parleys: `pronosticador-pro:u:${uid}:custom-parleys`,
+        results: `pronosticador-pro:u:${uid}:results`,
+      }
+    : { parleys: CUSTOM_PARLEYS_STORAGE_KEY, results: RESULTS_STORAGE_KEY }
+}
+
+/** Lee la copia del usuario; si no existe aún, la heredada (para migrarla). */
+function readStoredJson(uid: string | null, kind: 'parleys' | 'results'): unknown {
+  try {
+    const own = window.localStorage.getItem(userStorageKeys(uid)[kind])
+    const raw = own ?? window.localStorage.getItem(userStorageKeys(null)[kind])
+    return raw ? (JSON.parse(raw) as unknown) : null
+  } catch {
+    return null
+  }
+}
+
+function clearLegacyStorage() {
+  try {
+    window.localStorage.removeItem(CUSTOM_PARLEYS_STORAGE_KEY)
+    window.localStorage.removeItem(RESULTS_STORAGE_KEY)
+  } catch {
+    // Sin acceso a localStorage: no hay nada que limpiar.
+  }
+}
 /**
  * Versión anterior: lista de parleys "bloqueados" (incluía los que solo se
  * pusieron en Pendiente). Ya no se usa: el bloqueo es un cierre manual vigente.
@@ -63,6 +97,41 @@ const timeFormatter = new Intl.DateTimeFormat('es-CO', {
 })
 const DEFAULT_STAKE = '20000'
 const DEFAULT_FILTERS: ParleyFilters = { sport: 'todos', risk: 'todos', query: '' }
+
+const syncTime = new Intl.DateTimeFormat('es-CO', {
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'America/Bogota',
+})
+
+/** Estado de la sincronización con la cuenta (debajo de "Rendimiento registrado"). */
+function CloudSyncNote({ state }: { state: CloudSyncState }) {
+  if (state.kind === 'off') return null
+  const text =
+    state.kind === 'connecting'
+      ? 'Sincronizando tus parleys con tu cuenta…'
+      : state.kind === 'error'
+        ? state.message
+        : `Sincronizado con tu cuenta · ${syncTime.format(state.at)}${
+            state.migrated > 0 ? ` · ${state.migrated} registros de este dispositivo subidos a la nube` : ''
+          } · igual en celular y PC`
+  return (
+    <p
+      role="status"
+      className={`mt-1.5 px-1 text-[11px] leading-snug break-words ${
+        state.kind === 'error' ? 'text-amber-300' : 'text-slate-500'
+      }`}
+    >
+      {text}
+    </p>
+  )
+}
+
+/** Pata de ejemplo/respaldo: sin cuota real ni cuota escrita por el usuario. */
+function isFallbackLeg(leg: Parley['legs'][number]): boolean {
+  return !leg.esDatoReal && !leg.cuotaManual
+}
 
 function readStoredStake(): string {
   try {
@@ -93,22 +162,14 @@ function isStoredParley(value: unknown): value is Parley {
   )
 }
 
-function readStoredCustomParleys(): Parley[] {
-  try {
-    const raw = window.localStorage.getItem(CUSTOM_PARLEYS_STORAGE_KEY)
-    if (!raw) return []
-    const parsed: unknown = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter(isStoredParley) : []
-  } catch {
-    return []
-  }
+function readStoredCustomParleys(uid: string | null): Parley[] {
+  const parsed = readStoredJson(uid, 'parleys')
+  return Array.isArray(parsed) ? parsed.filter(isStoredParley) : []
 }
 
-function readStoredResults(): Record<string, ParleyResultRecord> {
+function readStoredResults(uid: string | null): Record<string, ParleyResultRecord> {
   try {
-    const raw = window.localStorage.getItem(RESULTS_STORAGE_KEY)
-    if (!raw) return {}
-    const parsed: unknown = JSON.parse(raw)
+    const parsed = readStoredJson(uid, 'results')
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
 
     const results: Record<string, ParleyResultRecord> = {}
@@ -154,15 +215,26 @@ function clearLegacyManualLocks() {
 interface AppProps {
   /** Botones de cuenta (Administrar usuarios, Cerrar sesión) para la cabecera. */
   headerActions?: ReactNode
+  /** Usuario autenticado: sus parleys y resultados se sincronizan en Firestore. */
+  uid?: string | null
 }
 
-function App({ headerActions }: AppProps) {
+function App({ headerActions, uid = null }: AppProps) {
   const [filters, setFilters] = useState<ParleyFilters>(DEFAULT_FILTERS)
   const [stakeInput, setStakeInput] = useState(readStoredStake)
-  const [customParleys, setCustomParleys] = useState<Parley[]>(readStoredCustomParleys)
-  const [results, setResults] = useState<Record<string, ParleyResultRecord>>(
-    readStoredResults,
+  const [customParleys, setCustomParleys] = useState<Parley[]>(() => readStoredCustomParleys(uid))
+  const [results, setResults] = useState<Record<string, ParleyResultRecord>>(() =>
+    readStoredResults(uid),
   )
+  // Parleys y "Rendimiento registrado" iguales en celular y PC (Firestore).
+  const cloudSync = useCloudParleys({
+    uid,
+    parleys: customParleys,
+    results,
+    setParleys: setCustomParleys,
+    setResults,
+    onFirstSync: clearLegacyStorage,
+  })
   const [settlementTick, setSettlementTick] = useState(0)
   const [legStates, setLegStates] = useState<ReadonlyMap<string, LegMatchState>>(() => new Map())
   const [reevaluating, setReevaluating] = useState(false)
@@ -194,18 +266,18 @@ function App({ headerActions }: AppProps) {
     }
   }, [dataVersion])
 
-  const availableSelections = sportsData?.selections ?? fallbackSelections
-  const builderKey = sportsData
-    ? `${sportsData.esDatoReal ? 'real' : 'respaldo'}-${sportsData.realCount}`
-    : 'inicial'
+  // Solo selecciones reales de la API: nunca partidos de ejemplo sin fecha.
+  const availableSelections = useMemo(
+    () => (sportsData?.selections ?? []).filter((selection) => selection.esDatoReal),
+    [sportsData],
+  )
+  const builderKey = sportsData ? `real-${sportsData.realCount}` : 'inicial'
   const sourceLabel =
     loadingSportsData && !sportsData
       ? 'Cargando fuente deportiva…'
-      : sportsData?.esDatoReal
-        ? 'Selecciones de la API deportiva'
-        : sportsData?.esMixto
-          ? 'Selecciones mixtas: API + respaldo'
-          : 'Selecciones simuladas · respaldo local'
+      : availableSelections.length > 0
+        ? `${availableSelections.length} selecciones reales de la API`
+        : 'Sin cuotas reales en este momento'
 
   const updateFilters = (patch: Partial<ParleyFilters>) => {
     setFilters((current) => ({ ...current, ...patch }))
@@ -279,8 +351,10 @@ function App({ headerActions }: AppProps) {
   const parsedStake = Number.parseFloat(stakeInput)
   const stake = Number.isFinite(parsedStake) && parsedStake > 0 ? parsedStake : 0
 
+  // Solo parleys del usuario con partidos reales: los de ejemplo y los armados
+  // con datos de respaldo (sin fecha) no se muestran.
   const allParleys = useMemo(
-    () => [...customParleys, ...mockParleys],
+    () => customParleys.filter((parley) => !parley.legs.some(isFallbackLeg)),
     [customParleys],
   )
 
@@ -310,22 +384,19 @@ function App({ headerActions }: AppProps) {
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(
-        CUSTOM_PARLEYS_STORAGE_KEY,
-        JSON.stringify(customParleys),
-      )
+      window.localStorage.setItem(userStorageKeys(uid).parleys, JSON.stringify(customParleys))
     } catch {
       // Sin persistencia si el navegador la bloquea.
     }
-  }, [customParleys])
+  }, [customParleys, uid])
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(RESULTS_STORAGE_KEY, JSON.stringify(results))
+      window.localStorage.setItem(userStorageKeys(uid).results, JSON.stringify(results))
     } catch {
       // Sin persistencia si el navegador la bloquea.
     }
-  }, [results])
+  }, [results, uid])
 
   useEffect(clearLegacyManualLocks, [])
 
@@ -525,13 +596,14 @@ function App({ headerActions }: AppProps) {
   }, [results])
 
   return (
-    <div className="relative min-h-screen">
+    // overflow-x-hidden: en celular nada puede empujar la página a lo ancho.
+    <div className="relative min-h-screen overflow-x-hidden">
       <div
         aria-hidden="true"
         className="pointer-events-none fixed inset-x-0 top-0 z-0 h-[420px] bg-gradient-to-b from-white/[0.025] to-transparent"
       />
 
-      <div className="relative z-10 flex min-h-screen flex-col">
+      <div className="relative z-10 flex min-h-screen min-w-0 flex-col">
         <Header
           filters={filters}
           onFiltersChange={updateFilters}
@@ -542,7 +614,7 @@ function App({ headerActions }: AppProps) {
           actions={headerActions}
         />
 
-        <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 pb-4 sm:px-6">
+        <main className="mx-auto w-full max-w-[1400px] min-w-0 flex-1 px-4 pb-4 break-words sm:px-6">
           <Hero
             counts={riskCounts}
             activeRisk={filters.risk}
@@ -552,6 +624,7 @@ function App({ headerActions }: AppProps) {
           />
 
           <PerformanceBar results={results} />
+          <CloudSyncNote state={cloudSync} />
 
           <DataSourceNotice
             snapshot={sportsData}

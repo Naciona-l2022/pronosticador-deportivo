@@ -37,6 +37,15 @@ service cloud.firestore {
         && request.resource.data.status in ['approved', 'pending', 'revoked'];
 
       allow delete: if false;
+
+      // Parleys y resultados del usuario (sincronizados entre dispositivos):
+      // solo el dueño, y solo con la cuenta aprobada.
+      match /parleys/{parleyId} {
+        allow read, write: if signedIn()
+          && request.auth.uid == uid
+          && (isSuperadmin()
+            || get(/databases/$(database)/documents/users/$(uid)).data.status == 'approved');
+      }
     }
 
     // Todo lo demás queda cerrado.

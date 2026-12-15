@@ -669,7 +669,7 @@ function buildOddsMotivo(
   ]
   if (missingSports.length > 0) {
     parts.push(
-      `${joinLabels(missingSports.map((sport) => SPORTS_META[sport].label))}: sin cuotas en este momento, se usa respaldo.`,
+      `${joinLabels(missingSports.map((sport) => SPORTS_META[sport].label))}: sin cuotas reales hoy ni mañana.`,
     )
   }
   if (failedLeagues > 0) {
@@ -680,7 +680,7 @@ function buildOddsMotivo(
     )
   }
   if (missingMarkets.length > 0) {
-    parts.push(`${joinLabels(missingMarkets)}: sin cuotas en la API, se usa respaldo.`)
+    parts.push(`${joinLabels(missingMarkets)}: sin cuotas en la API.`)
   }
   return parts.join(' ')
 }
@@ -695,12 +695,12 @@ async function fetchOddsApiSnapshot(config: ApiConfig): Promise<SportsDataSnapsh
     remaining = result.remaining
     leagues = await planLeagues(config, parseActiveSports(result.data), selectionWindow(Date.now()))
   } catch (error) {
-    return fallbackSnapshot(`${describeError(error)}; se usan datos de respaldo.`)
+    return fallbackSnapshot(`${describeError(error)}; no hay cuotas reales.`)
   }
 
   if (leagues.length === 0) {
     return fallbackSnapshot(
-      'La API no tiene ligas activas de Fútbol, Baloncesto o Tenis ahora; se usan datos de respaldo.',
+      'La API no tiene ligas activas de Fútbol, Baloncesto o Tenis ahora.',
       remaining,
     )
   }
@@ -746,8 +746,8 @@ async function fetchOddsApiSnapshot(config: ApiConfig): Promise<SportsDataSnapsh
   if (realSelections.length === 0) {
     return fallbackSnapshot(
       failedLeagues === leagues.length && firstError
-        ? `${firstError}; se usan datos de respaldo.`
-        : 'La API no tiene cuotas para los próximos días; se usan datos de respaldo.',
+        ? `${firstError}; no hay cuotas reales.`
+        : 'La API no tiene cuotas para hoy ni mañana.',
       remaining,
     )
   }
@@ -933,7 +933,7 @@ async function fetchGenericSnapshot(config: ApiConfig): Promise<SportsDataSnapsh
   try {
     url = new URL(config.apiUrl)
   } catch {
-    return fallbackSnapshot('La URL de la API no es válida; se usan datos de respaldo.')
+    return fallbackSnapshot('La URL de la API no es válida; no hay cuotas reales.')
   }
 
   url.searchParams.set('sports', SPORT_ORDER.join(','))
@@ -949,7 +949,7 @@ async function fetchGenericSnapshot(config: ApiConfig): Promise<SportsDataSnapsh
       })
     ).data
   } catch (error) {
-    return fallbackSnapshot(`${describeError(error)}; se usan datos de respaldo.`)
+    return fallbackSnapshot(`${describeError(error)}; no hay cuotas reales.`)
   }
 
   const rawSelections = extractRawSelections(payload)
@@ -960,20 +960,14 @@ async function fetchGenericSnapshot(config: ApiConfig): Promise<SportsDataSnapsh
 
   if (realSelections.length === 0) {
     return fallbackSnapshot(
-      'La API no devolvió estadísticas completas; se usan datos de respaldo.',
+      'La API no devolvió estadísticas completas; no hay cuotas reales.',
     )
   }
 
-  const { selections, fallbackCount } = mergeWithFallback(realSelections)
+  const { selections } = mergeWithFallback(realSelections)
   const rejected = rawSelections.length - realSelections.length
   const motivo =
-    fallbackCount > 0
-      ? `Se completó la cobertura con ${fallbackCount} selecciones de respaldo${
-          rejected > 0 ? ` y se ignoraron ${rejected} registros sin estadísticas` : ''
-        }.`
-      : rejected > 0
-        ? `Se ignoraron ${rejected} registros de la API sin estadísticas completas.`
-        : null
+    rejected > 0 ? `Se ignoraron ${rejected} registros de la API sin estadísticas completas.` : null
 
   return buildSnapshot(selections, realSelections.length, motivo)
 }
@@ -1031,8 +1025,8 @@ export function loadSportsData(
   if (!config.apiKey || !config.apiUrl) {
     const snapshot = fallbackSnapshot(
       !config.apiKey
-        ? 'Sin VITE_SPORTS_API_KEY se usan datos de respaldo.'
-        : 'Sin VITE_SPORTS_API_URL se usan datos de respaldo.',
+        ? 'Sin VITE_SPORTS_API_KEY no hay cuotas reales.'
+        : 'Sin VITE_SPORTS_API_URL no hay cuotas reales.',
     )
     memoryCache = { snapshot, expiresAt: Number.POSITIVE_INFINITY }
     return Promise.resolve(snapshot)
@@ -1054,7 +1048,7 @@ export function loadSportsData(
 
   pendingSnapshot = request
     .catch(() =>
-      fallbackSnapshot('No fue posible procesar la respuesta; se usan datos de respaldo.'),
+      fallbackSnapshot('No fue posible procesar la respuesta; no hay cuotas reales.'),
     )
     .then((snapshot) => {
       const live = snapshot.realCount > 0

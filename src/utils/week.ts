@@ -97,7 +97,8 @@ export function formatLegDateTime(iso: string | null | undefined): string | null
 }
 
 /**
- * "Hoy · 13:00", "Mañana · 15:00" u, otro día, "mié, 16 de dic · 15:00"
+ * "Hoy · 13:00", "Mañana · 15:00", "Ayer · 20:00" u, otro día,
+ * "mié, 16 de dic · 15:00"
  * (hora de Colombia).
  */
 export function formatRelativeKickoff(iso: string | null | undefined, now = Date.now()): string | null {
@@ -109,5 +110,6 @@ export function formatRelativeKickoff(iso: string | null | undefined, now = Date
   const clock = formatLocalTime(iso)
   if (day === today) return `Hoy · ${clock}`
   if (day === addDays(today, 1)) return `Mañana · ${clock}`
+  if (day === addDays(today, -1)) return `Ayer · ${clock}`
   return formatLegDateTime(iso)
 }

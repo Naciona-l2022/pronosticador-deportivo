@@ -69,7 +69,7 @@ export function PerformanceBar({ results }: PerformanceBarProps) {
             <p className={`mt-0.5 text-[18px] font-semibold tracking-tight tabular-nums ${stat.valueClass}`}>
               {stat.value}
             </p>
-            <p className="mt-0.5 truncate text-[10.5px] text-slate-500">{stat.detail}</p>
+            <p className="mt-0.5 text-[10.5px] leading-snug break-words text-slate-500">{stat.detail}</p>
           </div>
         ))}
       </div>

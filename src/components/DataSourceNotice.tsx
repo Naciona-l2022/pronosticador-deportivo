@@ -22,61 +22,50 @@ export function DataSourceNotice({
   loading,
   onRefresh,
 }: DataSourceNoticeProps) {
-  const real = snapshot?.esDatoReal ?? false
-  const mixed = snapshot?.esMixto ?? false
-  const total = snapshot?.selections.length ?? 0
+  // Solo cuentan las cuotas reales: los datos de respaldo ya no se muestran.
   const realCount = snapshot?.realCount ?? 0
+  const hasReal = realCount > 0
   const fetchedAt = formatFetchedAt(snapshot?.fetchedAt)
 
-  const label = loading && !snapshot
-    ? 'Consultando API'
-    : real
-      ? 'En vivo'
-      : mixed
-        ? 'En vivo + respaldo'
-        : 'Simulado / Respaldo'
+  const label = loading && !snapshot ? 'Consultando API' : hasReal ? 'Cuotas reales' : 'Sin cuotas reales'
 
   const chipClass =
-    real && !loading
+    hasReal && !loading
       ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'
-      : mixed && !loading
-        ? 'border-sky-400/30 bg-sky-400/10 text-sky-300'
-        : 'border-amber-400/30 bg-amber-400/10 text-amber-300'
+      : 'border-amber-400/30 bg-amber-400/10 text-amber-300'
 
   const detail = loading
     ? 'Consultando la fuente deportiva…'
     : snapshot
-      ? snapshot.motivo ??
-        `${realCount} de ${total} selecciones con datos en vivo de la API.`
-      : 'Preparando las selecciones de respaldo…'
+      ? snapshot.motivo ?? `${realCount} selecciones con cuotas reales de la API.`
+      : 'Sin datos de la API todavía.'
 
   return (
     <section
       aria-label="Fuente de los datos deportivos"
-      className="mt-5 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line/80 bg-panel px-3 py-2"
+      className="mt-5 flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-line/80 bg-panel px-3 py-2"
     >
       <span
         className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold ${chipClass}`}
       >
         <span
           className={`h-1.5 w-1.5 rounded-full ${
-            real ? 'bg-emerald-400' : mixed ? 'bg-sky-400' : 'bg-amber-400'
+            hasReal ? 'bg-emerald-400' : 'bg-amber-400'
           }`}
           aria-hidden="true"
         />
         {label}
       </span>
 
-      <p className="min-w-0 flex-1 text-[11.5px] leading-snug text-slate-400">
+      {/* basis-full en celular: el texto ocupa su propia línea y se parte. */}
+      <p className="min-w-0 flex-1 basis-full text-[11.5px] leading-snug break-words text-slate-400 sm:basis-0">
         {detail}
-        {!loading && snapshot && total > 0 ? (
-          <span className="ml-1 font-mono text-slate-500">
-            · {total} selecciones
-          </span>
+        {!loading && snapshot && realCount > 0 ? (
+          <span className="ml-1 font-mono text-slate-500">· {realCount} selecciones</span>
         ) : null}
       </p>
 
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5 sm:shrink-0">
         {!loading && snapshot?.desdeCache ? (
           <span className="font-mono text-[10.5px] whitespace-nowrap text-slate-500">
             Caché de sesión

@@ -14,8 +14,8 @@ import { AdminPanel } from './AdminPanel'
 import { AuthScreen } from './AuthScreen'
 
 interface AuthGateProps {
-  /** La app, que recibe los botones de cuenta para la barra superior. */
-  children: (headerActions: ReactNode) => ReactNode
+  /** La app: recibe los botones de cuenta y el uid del usuario aprobado. */
+  children: (headerActions: ReactNode, uid: string) => ReactNode
 }
 
 type ProfileState =
@@ -143,7 +143,7 @@ export function AuthGate({ children }: AuthGateProps) {
 
   return (
     <>
-      {children(headerActions)}
+      {children(headerActions, user.uid)}
       {adminOpen && isSuperadmin ? <AdminPanel currentUid={user.uid} onClose={closeAdmin} /> : null}
     </>
   )
