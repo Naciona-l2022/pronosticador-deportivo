@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
+  activeMatches,
   loadMatchCenter,
+  refreshLiveScores,
   sameTeam,
   type CenterMatch,
   type FeedNote,
@@ -35,6 +37,8 @@ interface MatchCenterProps {
   ticketLegs: TicketLegRef[]
   onTicketRequest: (selection: ParleyLeg, action: 'add' | 'remove' | 'replace') => void
   onOpenBuilder: () => void
+  /** Se llama cuando cambian los resultados finales (para liquidar parleys). */
+  onFinishedScores?: (signature: string) => void
 }
 
 type StatusTab = 'todos' | 'live' | 'finished' | 'upcoming'
@@ -47,12 +51,27 @@ const STATUS_TABS: { id: StatusTab; label: string }[] = [
 ]
 
 const OPEN_STORAGE_KEY = 'pronosticador-pro:agenda-abierta'
-/** Con partidos en directo se vuelve a consultar cada 10 minutos (1 crédito por liga). */
-const LIVE_REFRESH_MS = 10 * 60 * 1000
+/** Con partidos en juego o por empezar: refresco de marcadores cada 30 s (ESPN, gratis). */
+const LIVE_POLL_MS = 30 * 1000
+/** Sin partidos activos: solo se revisa si alguno está por empezar (sin red si no hay). */
+const IDLE_POLL_MS = 60 * 1000
+
+const clockFormatter = new Intl.DateTimeFormat('es-CO', {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+  timeZone: 'America/Bogota',
+})
 const ROWS_PER_PAGE = 40
 const SAME_MATCH_WINDOW_MS = 18 * 60 * 60 * 1000
 
 const SOURCE_TAG: Record<MatchSource, { label: string; title: string; className: string }> = {
+  espn: {
+    label: 'En vivo',
+    title: 'Marcador de ESPN (gratis): se actualiza cada 30 s con partidos en juego',
+    className: 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300',
+  },
   odds_live: {
     label: 'En vivo',
     title: 'Marcador o estado confirmado por The Odds API (scores)',
@@ -408,6 +427,7 @@ export function MatchCenter({
   ticketLegs,
   onTicketRequest,
   onOpenBuilder,
+  onFinishedScores,
 }: MatchCenterProps) {
   // Fecha de hoy (Bogotá) fijada al montar.
   const [todayKey] = useState(() => bogotaDateKey(Date.now()))
@@ -419,6 +439,8 @@ export function MatchCenter({
   const [day, setDay] = useState<string | 'week'>(todayKey)
   const [reload, setReload] = useState({ nonce: 0, force: false })
   const [snapshot, setSnapshot] = useState<MatchCenterSnapshot | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const [pollTick, setPollTick] = useState(0)
   const [pendingSwap, setPendingSwap] = useState<ParleyLeg | null>(null)
   const [visibleRows, setVisibleRows] = useState(ROWS_PER_PAGE)
 
@@ -441,23 +463,54 @@ export function MatchCenter({
 
   useEffect(() => {
     if (!open) return
-    return loadMatchCenter(
-      { sport: category, weekStart, leagueKey, force: reload.force },
-      setSnapshot,
-    )
+    // "Actualizar marcadores" mantiene la vista actual hasta tener todo nuevo.
+    const silent = reload.force
+    return loadMatchCenter({ sport: category, weekStart, leagueKey, force: reload.force }, (next) => {
+      if (!silent || !next.loading) setSnapshot(next)
+      if (!next.loading) setRefreshing(false)
+    })
   }, [open, category, weekStart, leagueKey, reload])
 
   const current = snapshot && snapshot.sport === category && snapshot.weekStart === weekStart ? snapshot : null
   const hasLive = Boolean(current?.matches.some((match) => match.status === 'live'))
 
-  // Con partidos en directo se actualiza solo (la caché limita el gasto de cuota).
+  // Refresco en segundo plano solo de los partidos activos, con la pestaña visible.
   useEffect(() => {
-    if (!open || !hasLive || current?.loading) return
+    if (!open || !current || current.loading) return
+    if (weekStart !== weekStartKey(bogotaDateKey(Date.now()))) return
+    const delay = activeMatches(current.matches).length > 0 ? LIVE_POLL_MS : IDLE_POLL_MS
     const timer = window.setTimeout(() => {
-      if (document.visibilityState === 'visible') setReload((value) => ({ nonce: value.nonce + 1, force: false }))
-    }, LIVE_REFRESH_MS)
+      if (document.visibilityState !== 'visible') {
+        setPollTick((value) => value + 1)
+        return
+      }
+      void refreshLiveScores(current).then((next) =>
+        setSnapshot((previous) =>
+          previous &&
+          !previous.loading &&
+          previous.sport === next.sport &&
+          previous.weekStart === next.weekStart
+            ? { ...next, feeds: previous.feeds, leagues: previous.leagues }
+            : previous,
+        ),
+      )
+    }, delay)
     return () => window.clearTimeout(timer)
-  }, [open, hasLive, current?.loading, current?.updatedAt])
+  }, [open, current, weekStart, pollTick])
+
+  // Resultados finales nuevos → se avisa para liquidar parleys enseguida.
+  const finishedSignature = useMemo(
+    () =>
+      (current?.matches ?? [])
+        .filter((match) => match.status === 'finished' && match.homeScore !== null)
+        .map((match) => `${match.id}:${match.homeScore}-${match.awayScore}`)
+        .sort()
+        .join('|'),
+    [current],
+  )
+  useEffect(() => {
+    if (finishedSignature) onFinishedScores?.(finishedSignature)
+  }, [finishedSignature, onFinishedScores])
 
   const ticketIds = useMemo(() => new Set(ticketLegs.map((leg) => leg.id)), [ticketLegs])
   const ticketSports = useMemo(() => new Set(ticketLegs.map((leg) => leg.sport)), [ticketLegs])
@@ -596,13 +649,19 @@ export function MatchCenter({
         {open ? (
           <button
             type="button"
-            onClick={() => setReload((value) => ({ nonce: value.nonce + 1, force: true }))}
-            disabled={current?.loading}
-            aria-label="Actualizar marcadores"
-            title="Actualizar marcadores"
-            className="grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-line text-slate-400 transition hover:border-white/25 hover:text-white focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none disabled:opacity-50"
+            onClick={() => {
+              setRefreshing(true)
+              setReload((value) => ({ nonce: value.nonce + 1, force: true }))
+            }}
+            disabled={refreshing || current?.loading}
+            title="Vuelve a consultar marcadores y agenda (The Odds API /scores como mucho cada 60 s)"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-line px-2.5 text-[11.5px] font-semibold text-slate-300 transition hover:border-white/25 hover:text-white focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none disabled:opacity-60"
           >
-            <RefreshIcon className={`h-3.5 w-3.5 ${current?.loading ? 'animate-spin' : ''}`} />
+            <RefreshIcon
+              className={`h-3.5 w-3.5 ${refreshing || current?.loading ? 'animate-spin' : ''}`}
+            />
+            <span className="sm:hidden">Actualizar</span>
+            <span className="hidden sm:inline">Actualizar marcadores</span>
           </button>
         ) : null}
       </div>
@@ -858,7 +917,9 @@ export function MatchCenter({
                     {current.loading ? (
                       <RefreshIcon className="h-3 w-3 animate-spin text-slate-500" />
                     ) : null}
-                    Fuentes: {current.hasOddsKey ? 'The Odds API' : 'sin The Odds API'} · TheSportsDB
+                    Actualizado {clockFormatter.format(current.updatedAt)}
+                    {hasLive ? ' · en vivo cada 30 s' : ''} · Fuentes: ESPN ·{' '}
+                    {current.hasOddsKey ? 'The Odds API' : 'sin The Odds API'} · TheSportsDB
                     {current.requestsRemaining !== null
                       ? ` · ${current.requestsRemaining} créditos restantes`
                       : ''}
@@ -869,9 +930,10 @@ export function MatchCenter({
                 </summary>
                 <ul className="mt-1.5 space-y-1">
                   <li className="text-slate-500">
-                    En vivo = marcador de The Odds API · Agenda = solo horario · Resultados =
-                    TheSportsDB · Respaldo = datos simulados sin fecha. Caché por sesión para
-                    cuidar la cuota.
+                    En vivo = marcador de ESPN (gratis, cada 30 s con partidos en juego) o de
+                    The Odds API en ligas sin ESPN · Agenda = solo horario · Resultados =
+                    TheSportsDB · Respaldo = datos simulados sin fecha. Las cuotas se
+                    refrescan aparte (cada 30 min) para cuidar los créditos.
                   </li>
                   {current.feeds.map((feed) => (
                     <li key={feed.id} className="flex items-start gap-1.5">

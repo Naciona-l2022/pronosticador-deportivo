@@ -23,7 +23,8 @@ import {
 } from '../utils/parleySettlement'
 import { parseEvent } from '../utils/matches'
 import { normalizeText } from '../utils/format'
-import { DAY_MS, addDays, bogotaDateKey, bogotaMidnight, weekRange } from '../utils/week'
+import { DAY_MS, addDays, bogotaDateKey, bogotaMidnight, weekDays, weekRange } from '../utils/week'
+import { fetchLiveDay, hasLiveFeed, type LiveGame } from './liveScoreService'
 import { sportsDbGet } from './sportsDbClient'
 
 /* ------------------------------------------------------------------ */
@@ -36,8 +37,9 @@ export type MatchStatus = 'live' | 'finished' | 'upcoming' | 'postponed' | 'unkn
  * - `odds_live`: marcador o estado confirmado por The Odds API /scores.
  * - `odds_agenda`: horario de The Odds API /events (sin marcador).
  * - `sportsdb`: agenda/resultados de TheSportsDB.
+ * - `espn`: marcador en vivo/final del scoreboard público de ESPN (gratis).
  */
-export type MatchSource = 'odds_live' | 'odds_agenda' | 'sportsdb'
+export type MatchSource = 'espn' | 'odds_live' | 'odds_agenda' | 'sportsdb'
 
 export interface CenterMatch {
   id: string
@@ -183,6 +185,8 @@ const TTL = {
 } as const
 /** Por debajo de esta cuota no se piden marcadores a The Odds API. */
 const MIN_CREDITS_FOR_SCORES = 25
+/** Con "Actualizar marcadores", /scores de The Odds API se repite como mucho cada 60 s. */
+const SOFT_FORCE_MAX_AGE_MS = 60 * 1000
 const LIVE_WINDOW_MS: Record<Sport, number> = {
   futbol: 2.5 * 60 * MIN,
   baloncesto: 3 * 60 * MIN,
@@ -198,12 +202,13 @@ interface CacheEntry {
   data: unknown
 }
 
-function readCache(key: string, allowStale = false): unknown | undefined {
+function readCache(key: string, allowStale = false, maxAgeMs?: number): unknown | undefined {
   try {
     const raw = sessionStorage.getItem(CACHE_PREFIX + key)
     if (!raw) return undefined
     const entry = JSON.parse(raw) as CacheEntry
-    if (!allowStale && Date.now() - entry.at > entry.ttl) return undefined
+    const age = Date.now() - entry.at
+    if (!allowStale && age > Math.min(entry.ttl, maxAgeMs ?? Infinity)) return undefined
     return entry.data
   } catch {
     return undefined
@@ -231,14 +236,15 @@ async function oddsGet(
   path: string,
   params: Record<string, string>,
   ttl: number,
-  force: boolean,
+  /** 'soft': ignora la caché solo si tiene más de 60 s (cuida los créditos). */
+  force: boolean | 'soft',
 ): Promise<{ data: unknown; fromCache: boolean } | null> {
   const config = oddsConfig()
   if (!config) return null
   const query = new URLSearchParams(params)
   const cacheKey = `odds:${path}?${query.toString()}`
-  if (!force) {
-    const cached = readCache(cacheKey)
+  if (force !== true) {
+    const cached = readCache(cacheKey, false, force === 'soft' ? SOFT_FORCE_MAX_AGE_MS : undefined)
     if (cached !== undefined) return { data: cached, fromCache: true }
   }
 
@@ -544,28 +550,42 @@ function tsdbEvents(payload: unknown): unknown[] {
   return Array.isArray(events) ? events : []
 }
 
-/** Combina un partido de TheSportsDB con el mismo partido de The Odds API. */
-function mergeMatch(odds: CenterMatch, tsdb: CenterMatch): CenterMatch {
-  const oddsHasScore = odds.source === 'odds_live'
-  const useTsdbState =
-    !oddsHasScore ||
-    (tsdb.status === 'finished' && odds.status !== 'finished') ||
-    (tsdb.status === 'live' && tsdb.detail !== null && odds.status === 'live')
-  const merged: CenterMatch = {
-    ...odds,
-    leagueBadge: tsdb.leagueBadge ?? odds.leagueBadge,
-    homeBadge: tsdb.homeBadge,
-    awayBadge: tsdb.awayBadge,
-    sources: Array.from(new Set<MatchSource>([...odds.sources, 'sportsdb'])),
+/** Prioridad de cada fuente para estado y marcador. */
+const SOURCE_RANK: Record<MatchSource, number> = {
+  espn: 3,
+  odds_live: 2,
+  sportsdb: 1,
+  odds_agenda: 0,
+}
+
+/**
+ * Une dos versiones del mismo partido. Estado y marcador salen de la fuente
+ * más fresca (ESPN > The Odds API /scores > TheSportsDB > agenda); a igual
+ * prioridad gana la versión entrante (más reciente). El id de The Odds API se
+ * conserva para enlazar cuotas y liquidar parleys.
+ */
+function combineMatches(current: CenterMatch, incoming: CenterMatch): CenterMatch {
+  let best = SOURCE_RANK[incoming.source] >= SOURCE_RANK[current.source] ? incoming : current
+  let other = best === incoming ? current : incoming
+  // Una fuente sin estado confirmado no pisa a otra que sí lo tiene.
+  if (best.status === 'unknown' && other.status !== 'unknown' && other.status !== 'upcoming') {
+    ;[best, other] = [other, best]
   }
-  if (useTsdbState && tsdb.status !== 'unknown') {
-    merged.status = tsdb.status
-    merged.detail = tsdb.detail
-    merged.homeScore = tsdb.homeScore
-    merged.awayScore = tsdb.awayScore
-    if (tsdb.status !== 'upcoming') merged.source = oddsHasScore ? odds.source : 'sportsdb'
+  const id = current.id.startsWith('odds:')
+    ? current.id
+    : incoming.id.startsWith('odds:')
+      ? incoming.id
+      : current.id
+  return {
+    ...best,
+    id,
+    leagueKey: current.leagueKey,
+    leagueName: current.leagueName,
+    leagueBadge: best.leagueBadge ?? other.leagueBadge,
+    homeBadge: best.homeBadge ?? other.homeBadge,
+    awayBadge: best.awayBadge ?? other.awayBadge,
+    sources: Array.from(new Set<MatchSource>([...current.sources, ...incoming.sources])),
   }
-  return merged
 }
 
 function findSame(list: CenterMatch[], candidate: CenterMatch): number {
@@ -596,6 +616,8 @@ interface LoadContext {
   deep: boolean
   /** true si el usuario eligió esta liga en el selector. */
   selected: boolean
+  /** true si ESPN ya entregó marcadores para esta liga (no se usa /scores). */
+  liveFeedOk?: boolean
 }
 
 function inRange(match: CenterMatch, range: { start: number; end: number }): boolean {
@@ -645,6 +667,72 @@ function rememberSchedule(oddsKey: string, fresh: unknown[], now: number): unkno
     // Sin persistencia: solo se pierde la detección de partidos ya empezados.
   }
   return memory[oddsKey]
+}
+
+function liveGameToMatch(league: Pick<LeagueOption, 'key' | 'name' | 'sport'>, game: LiveGame): CenterMatch {
+  return {
+    id: game.id,
+    sport: league.sport,
+    leagueKey: league.key,
+    leagueName: league.name,
+    leagueBadge: null,
+    home: game.home,
+    away: game.away,
+    homeBadge: game.homeLogo,
+    awayBadge: game.awayLogo,
+    start: game.start,
+    status: game.status,
+    homeScore: game.homeScore,
+    awayScore: game.awayScore,
+    detail: game.detail,
+    source: 'espn',
+    sources: ['espn'],
+    lastUpdate: new Date().toISOString(),
+  }
+}
+
+/**
+ * Marcadores de ESPN para la semana (un día por consulta, gratis). Para días
+ * lejanos en el futuro basta la agenda de The Odds API.
+ */
+async function loadEspnLeague(
+  league: LeagueOption,
+  context: LoadContext,
+): Promise<LeagueResult & { ok: boolean }> {
+  const todayKey = bogotaDateKey(context.now)
+  const horizon = addDays(todayKey, 1)
+  const days = [...weekDays(context.weekStart), addDays(context.weekStart, 7)].filter(
+    (day) => day <= horizon || !league.oddsKey || !oddsConfig(),
+  )
+  if (days.length === 0) return { matches: [], notes: [], ok: true }
+
+  const results = await Promise.all(
+    days.map((day) => fetchLiveDay(league.key, league.sport, day, todayKey, context.force)),
+  )
+  const ok = results.some((result) => result.ok)
+  const matches = results
+    .flatMap((result) => result.games)
+    .map((game) => liveGameToMatch(league, game))
+    .filter((match) => inRange(match, context.range))
+  return {
+    matches,
+    ok,
+    notes: [
+      ok
+        ? {
+            id: `${league.key}:espn`,
+            label: `${league.name} · marcador`,
+            state: 'ok',
+            message: 'Marcador de ESPN: se actualiza cada 30 s con partidos en juego.',
+          }
+        : {
+            id: `${league.key}:espn`,
+            label: `${league.name} · marcador`,
+            state: 'error',
+            message: 'ESPN no respondió: se usan The Odds API y TheSportsDB.',
+          },
+    ],
+  }
 }
 
 async function loadOddsLeague(
@@ -703,7 +791,8 @@ async function loadOddsLeague(
   const wantsResults =
     weekHasRecentPast && context.deep && (league.sport !== 'futbol' || !league.tsdbId)
 
-  if (!maybeLive && !wantsResults) {
+  // Con marcador gratuito (ESPN) no se gastan créditos en /scores.
+  if (context.liveFeedOk || (!maybeLive && !wantsResults)) {
     return { matches: [...matches.values()].filter((match) => inRange(match, context.range)), notes }
   }
 
@@ -723,7 +812,7 @@ async function loadOddsLeague(
         `sports/${league.oddsKey}/scores`,
         { dateFormat: 'iso', daysFrom: String(ODDS_SCORES_DAYS) },
         TTL.scores,
-        context.force,
+        context.force ? 'soft' : false,
       )
       if (results) {
         applyOddsScores(league, matches, results.data)
@@ -737,7 +826,7 @@ async function loadOddsLeague(
         `sports/${league.oddsKey}/scores`,
         { dateFormat: 'iso' },
         TTL.scoresLive,
-        context.force,
+        context.force ? 'soft' : false,
       )
       if (live) applyOddsScores(league, matches, live.data)
       else failed = true
@@ -935,12 +1024,7 @@ export function loadMatchCenter(
         snapshot.matches.push(match)
         continue
       }
-      const current = snapshot.matches[index]
-      if (match.source === 'sportsdb' && current.source !== 'sportsdb') {
-        snapshot.matches[index] = mergeMatch(current, match)
-      } else if (current.source === 'sportsdb' && match.source !== 'sportsdb') {
-        snapshot.matches[index] = mergeMatch(match, current)
-      }
+      snapshot.matches[index] = combineMatches(snapshot.matches[index], match)
     }
   }
 
@@ -971,19 +1055,29 @@ export function loadMatchCenter(
     const isDeep = (league: LeagueOption) =>
       query.leagueKey !== 'all' || league.oddsKey === null || coreKeys.has(league.oddsKey)
 
-    // 1) Agenda de The Odds API (gratis) para todas las ligas.
+    // 1) Marcador gratuito (ESPN) + agenda de The Odds API (gratis). Si ESPN
+    //    responde, no se gastan créditos en /scores para esa liga.
+    const liveFeedOk = new Set<string>()
     for (const league of selected) {
       const context: LoadContext = { sport: query.sport, weekStart: query.weekStart, range, force, now, deep: isDeep(league), selected: query.leagueKey === league.key }
-      const result = await loadOddsLeague(league, context)
+      const espn = hasLiveFeed(league.key) ? await loadEspnLeague(league, context) : null
+      if (cancelled) return
+      if (espn?.ok) liveFeedOk.add(league.key)
+      const result = await loadOddsLeague(league, { ...context, liveFeedOk: espn?.ok === true })
       if (cancelled) return
       addMatches(result.matches)
+      if (espn) {
+        addMatches(espn.matches)
+        snapshot.feeds.push(...espn.notes)
+      }
       snapshot.feeds.push(...result.notes)
       emit()
     }
 
-    // 2) Resultados y escudos de TheSportsDB (cola lenta del plan gratuito).
+    // 2) Resultados y escudos de TheSportsDB (cola lenta del plan gratuito),
+    //    solo donde ESPN no respondió.
     for (const league of selected) {
-      if (!league.tsdbId || !isDeep(league)) continue
+      if (!league.tsdbId || !isDeep(league) || liveFeedOk.has(league.key)) continue
       // Semanas futuras: la agenda de The Odds API ya alcanza.
       if (range.start > now && league.oddsKey && oddsConfig()) continue
       const context: LoadContext = { sport: query.sport, weekStart: query.weekStart, range, force, now, deep: true, selected: query.leagueKey === league.key }
@@ -1012,6 +1106,89 @@ export function loadMatchCenter(
   return () => {
     cancelled = true
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Refresco rápido de marcadores en vivo                               */
+/* ------------------------------------------------------------------ */
+
+/** Minutos antes del inicio en que un partido ya se vigila. */
+const KICKOFF_LEAD_MS = 10 * MIN
+
+/** Partidos que pueden cambiar ahora: en juego o empezando. */
+export function activeMatches(matches: CenterMatch[], now = Date.now()): CenterMatch[] {
+  return matches.filter((match) => {
+    if (match.status === 'live') return true
+    if (match.status !== 'upcoming' && match.status !== 'unknown') return false
+    const start = Date.parse(match.start)
+    return start <= now + KICKOFF_LEAD_MS && start > now - LIVE_WINDOW_MS[match.sport]
+  })
+}
+
+/**
+ * Actualiza solo los partidos activos: ESPN (gratis, caché 25 s) y, en ligas
+ * sin ESPN, The Odds API /scores (1 crédito, caché 3 min, con límite de cuota).
+ * No vuelve a cargar la semana completa.
+ */
+export async function refreshLiveScores(
+  snapshot: MatchCenterSnapshot,
+  options: { force?: boolean } = {},
+): Promise<MatchCenterSnapshot> {
+  const now = Date.now()
+  const active = activeMatches(snapshot.matches, now)
+  if (active.length === 0) return snapshot
+
+  const todayKey = bogotaDateKey(now)
+  const byLeague = new Map<string, CenterMatch[]>()
+  for (const match of active) byLeague.set(match.leagueKey, [...(byLeague.get(match.leagueKey) ?? []), match])
+
+  let matches = [...snapshot.matches]
+  const merge = (incoming: CenterMatch[]) => {
+    for (const match of incoming) {
+      const index = findSame(matches, match)
+      if (index >= 0) matches[index] = combineMatches(matches[index], match)
+    }
+  }
+
+  await Promise.all(
+    [...byLeague.entries()].map(async ([leagueKey, leagueMatches]) => {
+      const sample = leagueMatches[0]
+      const league = { key: leagueKey, name: sample.leagueName, sport: sample.sport }
+      if (hasLiveFeed(leagueKey)) {
+        // Día de ESPN (EE. UU.): el del inicio y, si es de noche, el siguiente.
+        const days = new Set<string>()
+        for (const match of leagueMatches) {
+          const day = bogotaDateKey(match.start)
+          days.add(day)
+          if (new Date(Date.parse(match.start) - 5 * 60 * MIN).getUTCHours() >= 19) days.add(addDays(day, 1))
+        }
+        const results = await Promise.all(
+          [...days].map((day) => fetchLiveDay(leagueKey, sample.sport, day, todayKey, options.force)),
+        )
+        if (results.some((result) => result.ok)) {
+          merge(results.flatMap((result) => result.games).map((game) => liveGameToMatch(league, game)))
+          return
+        }
+      }
+      // Sin ESPN: The Odds API /scores, cuidando los créditos.
+      if (leagueKey.startsWith('tsdb:') || !oddsConfig()) return
+      if (lastRemaining !== null && lastRemaining < MIN_CREDITS_FOR_SCORES) return
+      const live = await oddsGet(
+        `sports/${leagueKey}/scores`,
+        { dateFormat: 'iso' },
+        TTL.scoresLive,
+        options.force ? 'soft' : false,
+      )
+      if (!live) return
+      const option: LeagueOption = { ...league, group: 'Otras ligas', oddsKey: leagueKey, tsdbId: null }
+      const byId = new Map(leagueMatches.filter((match) => match.id.startsWith('odds:')).map((match) => [match.id, match]))
+      applyOddsScores(option, byId, live.data)
+      merge([...byId.values()].filter((match) => match.source === 'odds_live'))
+    }),
+  )
+
+  matches = sortMatches(matches)
+  return { ...snapshot, matches, requestsRemaining: lastRemaining, updatedAt: Date.now() }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1050,13 +1227,42 @@ function matchesPending(pending: PendingLeg, home: string, away: string, start: 
   )
 }
 
+/** Marcadores finales de ESPN (gratis): primera opción para liquidar. */
+async function espnFinals(pending: PendingLeg[], found: Map<string, FinalScore>) {
+  const todayKey = bogotaDateKey(Date.now())
+  await Promise.all(
+    pending.map(async (item) => {
+      const leagueKey = item.leg.ligaKey
+      if (!hasLiveFeed(leagueKey)) return
+      const day = bogotaDateKey(item.start)
+      const results = await Promise.all(
+        [day, addDays(day, 1)].map((value) =>
+          fetchLiveDay(leagueKey as string, item.leg.sport, value, todayKey),
+        ),
+      )
+      for (const game of results.flatMap((result) => result.games)) {
+        if (game.status !== 'finished' || game.homeScore === null || game.awayScore === null) continue
+        if (!matchesPending(item, game.home, game.away, Date.parse(game.start))) continue
+        found.set(item.key, {
+          home: game.home,
+          away: game.away,
+          homeScore: game.homeScore,
+          awayScore: game.awayScore,
+          source: 'ESPN',
+        })
+        return
+      }
+    }),
+  )
+}
+
 /** Marcadores finales de The Odds API (/scores con daysFrom=3, en caché 20 min). */
 async function oddsFinals(pending: PendingLeg[], found: Map<string, FinalScore>) {
   const now = Date.now()
   const byLeague = new Map<string, PendingLeg[]>()
   for (const item of pending) {
     const leagueKey = item.leg.ligaKey
-    if (!leagueKey || leagueKey.startsWith('tsdb:')) continue
+    if (!leagueKey || leagueKey.startsWith('tsdb:') || found.has(item.key)) continue
     if (item.start < now - ODDS_SCORES_DAYS * DAY_MS) continue
     byLeague.set(leagueKey, [...(byLeague.get(leagueKey) ?? []), item])
   }
@@ -1158,6 +1364,7 @@ export async function fetchFinalScores(legs: ParleyLeg[]): Promise<Map<string, F
   const found = new Map<string, FinalScore>()
   if (pending.size === 0) return found
   const list = [...pending.values()]
+  await espnFinals(list, found)
   await oddsFinals(list, found)
   await sportsDbFinals(list, found)
   return found

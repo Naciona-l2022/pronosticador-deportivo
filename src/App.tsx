@@ -37,8 +37,11 @@ const CUSTOM_PARLEYS_STORAGE_KEY = 'pronosticador-pro:custom-parleys'
 const RESULTS_STORAGE_KEY = 'pronosticador-pro:results'
 /** Parleys que el usuario liquidó o corrigió a mano: la liquidación automática no los toca. */
 const MANUAL_RESULTS_STORAGE_KEY = 'pronosticador-pro:results-manual'
-/** Cada cuánto se vuelven a buscar resultados finalizados (la caché limita el gasto de cuota). */
-const SETTLEMENT_INTERVAL_MS = 10 * 60 * 1000
+/**
+ * Cada cuánto se vuelven a buscar resultados finalizados. ESPN es gratis; The
+ * Odds API solo se usa en ligas sin ESPN y con caché de 20 min.
+ */
+const SETTLEMENT_INTERVAL_MS = 2 * 60 * 1000
 const DEFAULT_STAKE = '20000'
 const DEFAULT_FILTERS: ParleyFilters = { sport: 'todos', risk: 'todos', query: '' }
 
@@ -146,6 +149,9 @@ function App() {
   const [dataVersion, setDataVersion] = useState(0)
   const [ticketLegs, setTicketLegs] = useState<TicketLegRef[]>([])
   const [ticketRequest, setTicketRequest] = useState<BuilderTicketRequest | null>(null)
+  // Cada vez que el centro de partidos recibe resultados finales nuevos se
+  // vuelve a evaluar la liquidación automática.
+  const handleFinishedScores = useCallback(() => setSettlementTick((value) => value + 1), [])
   const handleTicketChange = useCallback((legs: TicketLegRef[]) => setTicketLegs(legs), [])
 
   // Carga inicial y recargas manuales de la fuente deportiva.
@@ -429,6 +435,7 @@ function App() {
             ticketLegs={ticketLegs}
             onTicketRequest={requestTicket}
             onOpenBuilder={scrollToBuilder}
+            onFinishedScores={handleFinishedScores}
           />
 
           <DailyGenerator
