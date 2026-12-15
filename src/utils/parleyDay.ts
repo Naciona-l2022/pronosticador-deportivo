@@ -1,6 +1,6 @@
 import { parleyCreatedAt } from '../services/matchCenterService'
 import type { Parley } from '../types'
-import { addDays, bogotaDateKey, formatLongDay } from './week'
+import { addDays, bogotaDateKey, bogotaMidnight, formatLocalTime, formatLongDay } from './week'
 
 /** Vista de la lista de parleys según el día de su jornada. */
 export type ParleyDayView = 'hoy' | 'proximos' | 'anteriores'
@@ -86,6 +86,41 @@ export function parleyDayView(parley: Parley, todayKey: string): ParleyDayView {
 /** Parleys de exactamente ese día (o 'sin-fecha'). */
 export function parleysOfDay(parleys: Parley[], dayKey: string): Parley[] {
   return parleys.filter((parley) => parleyDayKey(parley) === dayKey)
+}
+
+const shortDayFormatter = new Intl.DateTimeFormat('es-CO', {
+  weekday: 'short',
+  day: 'numeric',
+  month: 'short',
+  timeZone: 'America/Bogota',
+})
+
+/** "Lun 14 dic" para una fecha 'YYYY-MM-DD' (hora de Colombia). */
+export function formatShortDay(dateKey: string): string {
+  const parts = shortDayFormatter.formatToParts(bogotaMidnight(dateKey) + 12 * 3_600_000)
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((item) => item.type === type)?.value.replace(/\.$/, '') ?? ''
+  const weekday = part('weekday')
+  return `${weekday.charAt(0).toUpperCase()}${weekday.slice(1)} ${part('day')} ${part('month')}`
+}
+
+/**
+ * Jornada del parley con su fecha real: "Hoy · 20:11" solo si es de hoy; si
+ * no, "Lun 14 dic · 20:11". La hora es la de su primer partido de ese día o,
+ * sin partidos con hora ese día, la de creación. Nunca usa la fecha actual.
+ */
+export function parleyJornadaLabel(parley: Parley, todayKey: string): string | null {
+  const day = parleyDate(parley)
+  if (!day) return null
+  const times = parley.legs
+    .map((leg) => leg.inicio ?? '')
+    .filter((iso) => Number.isFinite(Date.parse(iso)) && bogotaDateKey(iso) === day)
+    .sort((a, b) => Date.parse(a) - Date.parse(b))
+  const createdMs = parley.creadoEn ? Date.parse(parley.creadoEn) : (parleyCreatedAt(parley.id) ?? Number.NaN)
+  const created = Number.isFinite(createdMs) && bogotaDateKey(createdMs) === day ? new Date(createdMs).toISOString() : null
+  const time = times[0] ?? created
+  const dayLabel = day === todayKey ? 'Hoy' : formatShortDay(day)
+  return time ? `${dayLabel} · ${formatLocalTime(time)}` : dayLabel
 }
 
 /** "Hoy", "Mañana", "Ayer" o "lunes, 14 de diciembre". */

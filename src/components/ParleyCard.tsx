@@ -25,8 +25,7 @@ import { ParleyLegItem } from './ParleyLegItem'
 import { ResultControl } from './ResultControl'
 import { RiskBadge } from './RiskBadge'
 import { CalendarIcon, CheckIcon, SearchIcon, SparklesIcon, SportIcon } from './icons'
-import { firstKickoff, formatParleyDay, parleyDate } from '../utils/parleyDay'
-import { bogotaMidnight, formatRelativeKickoff } from '../utils/week'
+import { parleyJornadaLabel } from '../utils/parleyDay'
 
 interface ParleyCardProps {
   parley: Parley
@@ -176,7 +175,7 @@ export function ParleyCard({
         <h3 className="text-[16px] leading-snug font-semibold tracking-tight break-words text-white">
           {parley.title}
         </h3>
-        <ParleyDayLine parley={parley} todayKey={todayKey} />
+        <ParleyDayLine parley={parley} todayKey={todayKey} status={resultStatus} />
         {fitNote ? (
           <p className="mt-1 text-[11px] leading-snug break-words text-slate-400">{fitNote}</p>
         ) : null}
@@ -344,22 +343,38 @@ export function ParleyCard({
   )
 }
 
-/** Día y hora de la jornada del parley (hora de Colombia): "Hoy · 15:00". */
-function ParleyDayLine({ parley, todayKey }: { parley: Parley; todayKey: string }) {
-  const kickoff = firstKickoff(parley)
-  const day = parleyDate(parley)
-  // Mediodía de hoy en Colombia: solo importa el día para "Hoy"/"Mañana"/"Ayer".
-  const label = kickoff
-    ? formatRelativeKickoff(kickoff, bogotaMidnight(todayKey) + 12 * 3_600_000)
-    : day
-      ? formatParleyDay(day, todayKey)
-      : null
+const STATUS_PILL: Record<ParleyResultStatus, { label: string; className: string }> = {
+  ganado: { label: 'Ganado', className: 'border-emerald-500/35 bg-emerald-500/[0.12] text-emerald-300' },
+  perdido: { label: 'Perdido', className: 'border-red-500/35 bg-red-500/[0.12] text-red-300' },
+  pendiente: { label: 'Pendiente', className: 'border-white/10 bg-white/[0.04] text-slate-300' },
+}
+
+/**
+ * Fecha y hora reales de la jornada (hora de Colombia) y el estado guardado:
+ * "Hoy · 20:11" solo para los de hoy; los demás, "Lun 14 dic · 20:11".
+ */
+function ParleyDayLine({
+  parley,
+  todayKey,
+  status,
+}: {
+  parley: Parley
+  todayKey: string
+  status: ParleyResultStatus
+}) {
+  const label = parleyJornadaLabel(parley, todayKey)
+  const pill = STATUS_PILL[status]
 
   return (
-    <p className="mt-1 flex items-center gap-1.5 text-[11.5px] font-medium text-slate-400">
+    <p className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] font-medium text-slate-400">
       <CalendarIcon className="h-3.5 w-3.5 shrink-0 text-slate-500" />
       <span className="text-slate-500">Jornada:</span>
-      <span className="text-slate-200">{label ?? 'Fecha por confirmar'}</span>
+      <span className="font-mono text-slate-200 tabular-nums">{label ?? 'Fecha por confirmar'}</span>
+      <span
+        className={`ml-0.5 inline-flex items-center rounded-full border px-2 py-px text-[10.5px] font-semibold ${pill.className}`}
+      >
+        {pill.label}
+      </span>
     </p>
   )
 }

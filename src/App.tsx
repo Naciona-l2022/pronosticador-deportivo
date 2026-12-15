@@ -39,6 +39,7 @@ import { useCloudParleys, type CloudSyncState } from './hooks/useCloudParleys'
 import {
   ensureParleyDate,
   formatParleyDay,
+  formatShortDay,
   NO_DATE_KEY,
   parleyDayKey,
   parleyDayView,
@@ -412,17 +413,27 @@ function App({ headerActions, uid = null }: AppProps) {
       .map(([key, count]) => ({ key, count }))
   }, [parleysByView])
 
-  // Un día que ya no tiene parleys (p. ej. se borraron) vuelve a "Todos".
-  const activePastDay = pastDayOptions.some((option) => option.key === pastDay) ? pastDay : ALL_PAST_DAYS
-
-  // Solo sale del grupo de su pestaña: un día anterior nunca incluye los de hoy.
-  const viewParleys = useMemo(
+  // El día elegido se respeta aunque se quede sin parleys (estado vacío de
+  // esa fecha). Si ya no es anterior a hoy (cambió el día), vuelve a "Todos".
+  const activePastDay =
+    pastDay === ALL_PAST_DAYS || pastDay === NO_DATE_KEY || pastDay < todayKey ? pastDay : ALL_PAST_DAYS
+  const pickerOptions = useMemo(
     () =>
-      dayView === 'anteriores' && activePastDay !== ALL_PAST_DAYS
-        ? parleysOfDay(parleysByView.anteriores, activePastDay)
-        : parleysByView[dayView],
-    [dayView, activePastDay, parleysByView],
+      activePastDay === ALL_PAST_DAYS || pastDayOptions.some((option) => option.key === activePastDay)
+        ? pastDayOptions
+        : [...pastDayOptions, { key: activePastDay, count: 0 }].sort((a, b) =>
+            a.key === NO_DATE_KEY ? 1 : b.key === NO_DATE_KEY ? -1 : b.key.localeCompare(a.key),
+          ),
+    [pastDayOptions, activePastDay],
   )
+
+  // Solo sale del grupo de su pestaña: un día anterior nunca incluye los de
+  // hoy, y un día sin parleys queda vacío (sin respaldo a otra lista).
+  const viewParleys = useMemo(() => {
+    if (dayView !== 'anteriores') return parleysByView[dayView]
+    const past = parleysByView.anteriores.filter((parley) => parleyDayView(parley, todayKey) === 'anteriores')
+    return activePastDay === ALL_PAST_DAYS ? past : parleysOfDay(past, activePastDay)
+  }, [dayView, activePastDay, parleysByView, todayKey])
 
   const filteredParleys = useMemo(
     () => filterParleys(viewParleys, filters),
@@ -790,10 +801,10 @@ function App({ headerActions, uid = null }: AppProps) {
             onChange={setDayView}
           />
 
-          {dayView === 'anteriores' && pastDayOptions.length > 0 ? (
+          {dayView === 'anteriores' && pickerOptions.length > 0 ? (
             <PastDayPicker
               value={activePastDay}
-              options={pastDayOptions}
+              options={pickerOptions}
               todayKey={todayKey}
               onChange={setPastDay}
             />
@@ -801,10 +812,17 @@ function App({ headerActions, uid = null }: AppProps) {
 
           <div className="mt-6">
             {viewParleys.length === 0 ? (
-              <EmptyState
-                title={DAY_VIEW_EMPTY[dayView].title}
-                message={DAY_VIEW_EMPTY[dayView].message}
-              />
+              dayView === 'anteriores' && activePastDay !== ALL_PAST_DAYS ? (
+                <EmptyState
+                  title={`Sin parleys · ${pastDayLabel(activePastDay, todayKey)}`}
+                  message="Ese día no tiene parleys guardados. Los de hoy están en la pestaña Hoy."
+                />
+              ) : (
+                <EmptyState
+                  title={DAY_VIEW_EMPTY[dayView].title}
+                  message={DAY_VIEW_EMPTY[dayView].message}
+                />
+              )
             ) : sections.length === 0 ? (
               <EmptyState onReset={resetFilters} />
             ) : dayView === 'anteriores' ? (
@@ -895,8 +913,10 @@ const DAY_VIEW_EMPTY: Record<ParleyDayView, { title: string; message: string }> 
 
 const ALL_PAST_DAYS = 'todos'
 
+/** "Ayer · Lun 14 dic" o "Sáb 12 dic" (fecha real, hora de Colombia). */
 function pastDayLabel(key: string, todayKey: string): string {
-  return key === NO_DATE_KEY ? 'Fecha sin confirmar' : formatParleyDay(key, todayKey)
+  if (key === NO_DATE_KEY) return 'Fecha sin confirmar'
+  return formatParleyDay(key, todayKey) === 'Ayer' ? `Ayer · ${formatShortDay(key)}` : formatShortDay(key)
 }
 
 /** Selector de un día anterior exacto (hora de Colombia). */
