@@ -47,8 +47,14 @@ export const SPORT_ORDER: Sport[] = ['futbol', 'baloncesto', 'tenis']
 /*                                Niveles de riesgo                            */
 /* -------------------------------------------------------------------------- */
 
+/**
+ * Grupo de la lista: uno de los tres rangos o "fuera de rango" (parleys que
+ * el usuario guardó tal como los armó, con cuota fuera de los tres rangos).
+ */
+export type RiskGroup = RiskLevel | 'fuera_de_rango'
+
 interface RiskMeta {
-  id: RiskLevel
+  id: RiskGroup
   label: string
   /** Etiqueta corta para los filtros. */
   shortLabel: string
@@ -112,6 +118,31 @@ export const RISK_META: Record<RiskLevel, RiskMeta> = {
 }
 
 export const RISK_ORDER: RiskLevel[] = ['moderada', 'riesgo', 'super_riesgo']
+
+/** Parleys guardados con cuota fuera de los tres rangos (no son un rango más). */
+export const OUT_OF_RANGE_META: RiskMeta = {
+  id: 'fuera_de_rango',
+  label: 'Fuera de rango',
+  shortLabel: 'Fuera de rango',
+  range: 'menos de 2.00x · 3.01x – 4.99x',
+  description: 'Guardados tal como los armaste: su cuota no cae en ningún rango oficial.',
+  badgeClass: 'border-slate-400/30 bg-slate-400/10 text-slate-300',
+  dotClass: 'bg-slate-400',
+  textClass: 'text-slate-300',
+  barClass: 'bg-slate-400',
+  surfaceClass: 'from-slate-400/[0.07]',
+  ringClass: 'ring-slate-400/40',
+}
+
+export const RISK_GROUP_META: Record<RiskGroup, RiskMeta> = {
+  ...RISK_META,
+  fuera_de_rango: OUT_OF_RANGE_META,
+}
+
+/** Grupo de un parley según su cuota total. */
+export function parleyRiskGroup(parley: Parley): RiskGroup {
+  return calculateRiskLevel(calculateTotalOdds(parley.legs)) ?? 'fuera_de_rango'
+}
 
 export const RISK_FILTERS: { id: RiskLevel | 'todos'; label: string }[] = [
   { id: 'todos', label: 'Todos' },
@@ -237,12 +268,13 @@ export interface RiskSection {
 
 /** Agrupa los parleys por rango de riesgo, en orden de menor a mayor. */
 export function groupByRisk(parleys: Parley[]): RiskSection[] {
-  return RISK_ORDER.map((level) => ({
-    meta: RISK_META[level],
-    parleys: parleys.filter(
-      (parley) => calculateRiskLevel(calculateTotalOdds(parley.legs)) === level,
-    ),
-  })).filter((section) => section.parleys.length > 0)
+  const groups: RiskGroup[] = [...RISK_ORDER, 'fuera_de_rango']
+  return groups
+    .map((group) => ({
+      meta: RISK_GROUP_META[group],
+      parleys: parleys.filter((parley) => parleyRiskGroup(parley) === group),
+    }))
+    .filter((section) => section.parleys.length > 0)
 }
 
 export function countByRisk(parleys: Parley[]): Record<RiskLevel, number> {

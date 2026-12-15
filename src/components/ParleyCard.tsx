@@ -6,7 +6,7 @@ import {
   formatProbability,
   formatSignedCurrency,
 } from '../utils/format'
-import { SPORTS_META, RISK_META, getParleySports } from '../utils/parley'
+import { SPORTS_META, RISK_GROUP_META, getParleySports } from '../utils/parley'
 import {
   calculateParley,
   calculatePayout,
@@ -95,7 +95,9 @@ export function ParleyCard({
   onDelete,
   todayKey,
 }: ParleyCardProps) {
-  const { totalOdds, riskLevel: risk } = calculateParley(parley.legs)
+  const { totalOdds, riskLevel } = calculateParley(parley.legs)
+  // Sin rango oficial el parley se muestra igual, marcado como "Fuera de rango".
+  const risk = riskLevel ?? 'fuera_de_rango'
   const payout = calculatePayout(stake, totalOdds)
   const sports = getParleySports(parley)
   const liveLegs = parley.legs.filter((leg) => leg.esDatoReal).length
@@ -127,7 +129,6 @@ export function ParleyCard({
             className: 'border-sky-400/30 bg-sky-400/10 text-sky-300',
           }
 
-  if (!risk) return null
 
   return (
     <article
@@ -135,7 +136,7 @@ export function ParleyCard({
       className="group flex h-full flex-col overflow-hidden rounded-xl border border-line bg-panel transition-colors duration-200 hover:border-white/15"
     >
       <div
-        className={`h-0.5 w-full ${RISK_META[risk].barClass} opacity-60`}
+        className={`h-0.5 w-full ${RISK_GROUP_META[risk].barClass} opacity-60`}
         aria-hidden="true"
       />
 

@@ -5,7 +5,7 @@ import { SPORTS_META, SPORT_ORDER } from '../utils/parley'
 import { calculateParley, calculatePayout, getRiskRangeGap } from '../utils/parleyCalculator'
 import { SOUTH_AMERICA_ODDS_KEYS } from '../services/matchCenterService'
 import { upcomingWindowSelections, type WindowSelection } from '../utils/selectionWindow'
-import { formatLocalTime, formatRelativeKickoff } from '../utils/week'
+import { addDays, bogotaDateKey, formatLocalTime, formatRelativeKickoff } from '../utils/week'
 import { RiskBadge } from './RiskBadge'
 import { LegCrest } from './TeamCrest'
 import {
@@ -75,6 +75,61 @@ function initialBuilderLegs(available: WindowSelection[]): BuilderLeg[] {
   return picked.map(toBuilderLeg)
 }
 
+/** Ventana de fechas del listado (hora de Colombia). */
+type DayWindow = 'ambos' | 'hoy' | 'manana'
+
+const DAY_WINDOW_OPTIONS: { id: DayWindow; label: string }[] = [
+  { id: 'ambos', label: 'Hoy y mañana' },
+  { id: 'hoy', label: 'Hoy' },
+  { id: 'manana', label: 'Mañana' },
+]
+
+const DAY_WINDOW_EMPTY: Record<DayWindow, string> = {
+  ambos: 'hoy ni mañana',
+  hoy: 'hoy',
+  manana: 'mañana',
+}
+
+function inDayWindow(selection: ParleyLeg, window: DayWindow, now = Date.now()): boolean {
+  if (window === 'ambos') return true
+  const today = bogotaDateKey(now)
+  const day = selection.inicio ? bogotaDateKey(Date.parse(selection.inicio)) : null
+  return day === (window === 'hoy' ? today : addDays(today, 1))
+}
+
+/**
+ * Ajuste rápido para una cuota fuera de rango: quitar una pata (si con las
+ * demás cae en un rango) o sumar una selección disponible que la lleve a uno.
+ */
+interface RangeFix {
+  kind: 'remove' | 'add'
+  leg: ParleyLeg | BuilderLeg
+  total: number
+}
+
+function findRangeFix(
+  legs: BuilderLeg[],
+  total: number,
+  available: WindowSelection[],
+): RangeFix | null {
+  const level = (value: number) => calculateParley([{ odds: value }]).riskLevel
+  if (legs.length >= 3) {
+    for (const leg of legs) {
+      const next = total / parseOdds(leg.oddsInput)
+      if (level(next)) return { kind: 'remove', leg, total: next }
+    }
+  }
+  const events = new Set(legs.map((leg) => leg.event))
+  let best: RangeFix | null = null
+  for (const { selection, started } of available) {
+    if (started || events.has(selection.event) || selection.odds <= 1) continue
+    const next = total * selection.odds
+    // La menor cuota que entra en un rango: el ajuste más pequeño posible.
+    if (level(next) && (!best || next < best.total)) best = { kind: 'add', leg: selection, total: next }
+  }
+  return best
+}
+
 /** Un grupo por deporte visible, aunque esté vacío (para avisarlo). */
 function groupSelectionsBySport(available: WindowSelection[], sports: Sport[]) {
   return sports.map((sport) => ({
@@ -92,13 +147,17 @@ export function ParleyBuilder({
   onTicketChange,
 }: ParleyBuilderProps) {
   // Solo partidos reales de hoy o mañana (hora de Colombia) que no han terminado.
+  // Filtro estricto: solo el deporte elegido en la cabecera y la ventana de
+  // fechas elegida aquí (hoy y mañana, solo hoy o solo mañana).
   const visibleSports = useMemo<Sport[]>(() => (sport === 'todos' ? SPORT_ORDER : [sport]), [sport])
+  const [dayWindow, setDayWindow] = useState<DayWindow>('ambos')
   const visibleSelections = useMemo(
     () =>
-      upcomingWindowSelections(selections).filter(({ selection }) =>
-        visibleSports.includes(selection.sport),
+      upcomingWindowSelections(selections).filter(
+        ({ selection }) =>
+          visibleSports.includes(selection.sport) && inDayWindow(selection, dayWindow),
       ),
-    [selections, visibleSports],
+    [selections, visibleSports, dayWindow],
   )
   const [open, setOpen] = useState(false)
   const [legs, setLegs] = useState<BuilderLeg[]>(() =>
@@ -113,7 +172,9 @@ export function ParleyBuilder({
   if (ticketRequest && ticketRequest.nonce !== handledNonce) {
     setHandledNonce(ticketRequest.nonce)
     const { selection, action } = ticketRequest
-    if (action === 'replace') {
+    if (action !== 'remove' && sport !== 'todos' && selection.sport !== sport) {
+      // Con un deporte elegido, el ticket no mezcla otros deportes.
+    } else if (action === 'replace') {
       setLegs([toBuilderLeg(selection)])
       setOpen(true)
       setLastAdded(null)
@@ -165,7 +226,18 @@ export function ParleyBuilder({
       legs.length > 0 && missingOdds === 0 ? getRiskRangeGap(calculation.totalOdds) : null,
     [legs.length, missingOdds, calculation.totalOdds],
   )
-  const canAdd = legs.length >= 2 && risk !== null && missingOdds === 0
+  // Se puede guardar con cualquier cuota válida (≥ 1.01x), también fuera de
+  // los tres rangos: el aviso es informativo y el ajuste, opcional.
+  const canAdd = legs.length >= 2 && missingOdds === 0 && calculation.totalOdds >= 1.01
+  const rangeFix = useMemo(
+    () => (rangeGap && legs.length >= 2 ? findRangeFix(legs, calculation.totalOdds, visibleSelections) : null),
+    [rangeGap, legs, calculation.totalOdds, visibleSelections],
+  )
+
+  function applyRangeFix(fix: RangeFix) {
+    if (fix.kind === 'remove') removeLeg(fix.leg.id)
+    else addSelection(fix.leg as ParleyLeg)
+  }
 
   function toggleOpen() {
     setOpen((current) => {
@@ -207,7 +279,7 @@ export function ParleyBuilder({
   }
 
   function handleAdd() {
-    if (!canAdd || !risk) return
+    if (!canAdd) return
 
     const stamp = Date.now()
     const resolvedLegs = legs.map(({ oddsInput, ...leg }, index): ParleyLeg => ({
@@ -229,10 +301,10 @@ export function ParleyBuilder({
         }`,
       sports,
       legs: resolvedLegs,
-      confidence: risk === 'moderada' ? 78 : risk === 'riesgo' ? 64 : 48,
+      confidence: risk === 'moderada' ? 78 : risk === 'riesgo' ? 64 : risk ? 48 : calculation.totalOdds < 2 ? 80 : 70,
       analysis: `Ticket armado con ${resolvedLegs.length} selecciones y una cuota total de ${formatOdds(
         calculation.totalOdds,
-      )}. ${
+      )}${risk ? '' : ' (fuera de los rangos oficiales, guardado tal como lo armaste)'}. ${
         resolvedLegs.every((leg) => leg.esDatoReal)
           ? 'Cuotas reales de la API al momento de armarlo: pueden cambiar en la casa de apuestas.'
           : 'Incluye cuotas escritas a mano: revisa cada pata antes de asumir el riesgo.'
@@ -256,7 +328,7 @@ export function ParleyBuilder({
       : missingOdds > 0
         ? `Escribe la cuota de ${missingOdds} ${missingOdds === 1 ? 'pata' : 'patas'}`
       : !risk
-        ? 'Ajusta la cuota a un rango oficial'
+        ? `Guardar fuera de rango · ${formatCurrency(payout.payout)}`
         : `Agregar a la lista · ${formatCurrency(payout.payout)}`
 
   return (
@@ -318,8 +390,32 @@ export function ParleyBuilder({
                 </p>
               </div>
               <p className="mt-0.5 text-[10.5px] text-slate-500">
-                Partidos reales de hoy y mañana · hora de Colombia · cuotas de la API
+                Partidos reales · hora de Colombia · cuotas de la API
               </p>
+              <div
+                role="group"
+                aria-label="Fecha de los partidos"
+                className="mt-2 flex max-w-full min-w-0 flex-wrap items-center gap-1"
+              >
+                {DAY_WINDOW_OPTIONS.map((option) => {
+                  const active = dayWindow === option.id
+                  return (
+                    <button
+                      key={option.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setDayWindow(option.id)}
+                      className={`h-7 shrink-0 rounded-md border px-2.5 py-1 text-xs font-semibold whitespace-nowrap transition-colors focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none ${
+                        active
+                          ? 'border-white/15 bg-white/[0.08] text-white'
+                          : 'border-transparent text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  )
+                })}
+              </div>
 
               <div className="no-scrollbar mt-2 max-h-[430px] space-y-3 overflow-y-auto pr-0.5">
                 {groups.map(({ sport, selections }) => (
@@ -333,9 +429,9 @@ export function ParleyBuilder({
                     </p>
                     {selections.length === 0 ? (
                       <p className="mt-1.5 rounded-lg border border-dashed border-line/80 bg-base/30 px-2.5 py-2 text-[11px] leading-snug text-slate-400">
-                        No hay encuentros de {SPORTS_META[sport].label} programados hoy ni
-                        mañana con cuotas reales disponibles. No se muestran partidos de
-                        ejemplo.
+                        No hay encuentros de {SPORTS_META[sport].label} programados{' '}
+                        {DAY_WINDOW_EMPTY[dayWindow]} con cuotas reales disponibles. No se
+                        muestran partidos de ejemplo.
                       </p>
                     ) : null}
                     {sport === 'futbol' &&
@@ -559,7 +655,7 @@ export function ParleyBuilder({
                   role="status"
                 >
                   <p className="text-[11px] font-semibold text-amber-200">
-                    Cuota fuera de los rangos oficiales
+                    Fuera de rango · puedes guardarlo igual
                   </p>
                   {rangeGap.target === 'moderada' ? (
                     <p className="mt-1 text-[11px] leading-snug text-amber-100/80">
@@ -584,6 +680,27 @@ export function ParleyBuilder({
                       uno de los dos rangos.
                     </p>
                   )}
+                  {rangeFix ? (
+                    <button
+                      type="button"
+                      onClick={() => applyRangeFix(rangeFix)}
+                      className="mt-2 inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md border border-amber-300/30 bg-amber-300/10 px-2.5 py-1 text-left text-xs font-semibold text-amber-100 transition hover:bg-amber-300/20 focus-visible:ring-2 focus-visible:ring-amber-300/50 focus-visible:outline-none"
+                    >
+                      {rangeFix.kind === 'add' ? (
+                        <PlusIcon className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <XIcon className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span className="min-w-0 break-words">
+                        Ajustar: {rangeFix.kind === 'add' ? 'agregar' : 'quitar'}{' '}
+                        {rangeFix.leg.selection} ({rangeFix.leg.event}) →{' '}
+                        <span className="font-mono">{formatOdds(rangeFix.total)}</span>
+                      </span>
+                    </button>
+                  ) : null}
+                  <p className="mt-1.5 text-[10.5px] leading-snug text-amber-100/70">
+                    O guárdalo tal como lo armaste: quedará en la sección "Fuera de rango".
+                  </p>
                 </div>
               ) : null}
 

@@ -1,13 +1,12 @@
-import type { RiskLevel } from '../types'
-import { RISK_META } from '../utils/parley'
+import { RISK_GROUP_META, type RiskGroup } from '../utils/parley'
 
 interface RiskBadgeProps {
-  level: RiskLevel
+  level: RiskGroup
   className?: string
 }
 
 export function RiskBadge({ level, className = '' }: RiskBadgeProps) {
-  const meta = RISK_META[level]
+  const meta = RISK_GROUP_META[level]
 
   return (
     <span
