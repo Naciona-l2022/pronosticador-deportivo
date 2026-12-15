@@ -311,7 +311,12 @@ function App({ headerActions, uid = null }: AppProps) {
   function addGeneratedParleys(parleys: Parley[]) {
     if (parleys.length === 0) return
     const now = Date.now()
-    setCustomParleys((current) => [...parleys.map((parley) => stampParley(parley, now)), ...current])
+    const stamped = parleys.map((parley) => stampParley(parley, now))
+    setCustomParleys((current) => [...stamped, ...current])
+    // Muestra la pestaña donde quedaron (hoy si alguno es de hoy; si no, mañana).
+    const today = bogotaDateKey(now)
+    const views = stamped.map((parley) => parleyDayView(parley, today))
+    changeDayView(views.includes('hoy') ? 'hoy' : (views[0] ?? 'hoy'))
   }
 
   // Al generar se consulta la fuente: la caché de sesión evita peticiones repetidas.

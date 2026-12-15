@@ -15,7 +15,7 @@ import {
   combinedImpliedProbability,
   impliedProbability,
 } from './parleyCalculator'
-import { bogotaDateKey, formatLegDateTime } from './week'
+import { addDays, bogotaDateKey, formatLegDateTime } from './week'
 
 /** Orden en el que se generan las propuestas. */
 export const GENERATOR_RISK_ORDER: RiskLevel[] = [
@@ -38,11 +38,15 @@ const TARGET_ODDS: Record<RiskLevel, number> = {
   super_riesgo: 14,
 }
 
-/** Cantidad de patas permitida en cada rango. */
+/**
+ * Cantidad de patas permitida en cada rango. El nivel lo decide la cuota
+ * total: con un solo deporte (pocos partidos) basta con 2 patas si la cuota
+ * llega al rango, y se pueden sumar más del mismo deporte hasta el máximo.
+ */
 export const LEG_BOUNDS: Record<RiskLevel, { min: number; max: number }> = {
   moderada: { min: 2, max: 5 },
-  riesgo: { min: 3, max: 5 },
-  super_riesgo: { min: 4, max: 7 },
+  riesgo: { min: 2, max: 6 },
+  super_riesgo: { min: 2, max: 7 },
 }
 
 /** Cantidad de patas preferida al ordenar las propuestas. */
@@ -58,6 +62,8 @@ const MAX_LEGS = 7
 const MIN_LEGS = 2
 /** Por encima de esta cuota se deja de extender una combinación. */
 const SEARCH_ODDS_CAP = 30
+/** Tope de pasos de búsqueda: mantiene la generación por debajo de ~0,2 s. */
+const MAX_SEARCH_STEPS = 150_000
 /** Candidatos que se conservan por rango tras ordenar. */
 const MAX_CANDIDATES = 400
 const DEFAULT_PER_RISK = 1
@@ -102,29 +108,40 @@ export interface TodayPool {
   events: number
   /** Fecha de hoy (Bogotá) como 'YYYY-MM-DD'. */
   todayKey: string
+  /** Fecha de mañana (Bogotá) como 'YYYY-MM-DD'. */
+  tomorrowKey: string
   /** Descartadas: datos de respaldo sin fecha / cuota manual. */
   withoutDate: number
-  /** Descartadas: partidos de otro día. */
+  /** Descartadas: partidos fuera de hoy y mañana. */
   otherDay: number
   /** Descartadas: partidos de hoy que ya empezaron o terminaron. */
   started: number
 }
 
 /**
- * Filtro estricto del parley del día: solo partidos reales (cuota de la API y
- * hora de inicio conocida) que se juegan HOY en hora de Colombia
- * (America/Bogota) y que todavía no han empezado. Los datos de respaldo no
- * tienen fecha, así que nunca entran como "partidos de hoy".
+ * Filtro estricto del generador: solo partidos reales (cuota de la API y hora
+ * de inicio conocida) de HOY o MAÑANA en hora de Colombia (America/Bogota) que
+ * todavía no han empezado. Los datos de respaldo no tienen fecha, así que
+ * nunca entran.
  */
 export function todaySelections(selections: ParleyLeg[], now = Date.now()): TodayPool {
   const todayKey = bogotaDateKey(now)
-  const pool: TodayPool = { selections: [], events: 0, todayKey, withoutDate: 0, otherDay: 0, started: 0 }
+  const tomorrowKey = addDays(todayKey, 1)
+  const pool: TodayPool = {
+    selections: [],
+    events: 0,
+    todayKey,
+    tomorrowKey,
+    withoutDate: 0,
+    otherDay: 0,
+    started: 0,
+  }
   const events = new Set<string>()
   for (const selection of selections) {
     const start = selection.inicio ? Date.parse(selection.inicio) : Number.NaN
     if (!selection.esDatoReal || selection.cuotaManual || Number.isNaN(start)) {
       pool.withoutDate += 1
-    } else if (bogotaDateKey(start) !== todayKey) {
+    } else if (bogotaDateKey(start) !== todayKey && bogotaDateKey(start) !== tomorrowKey) {
       pool.otherDay += 1
     } else if (start <= now) {
       pool.started += 1
@@ -191,6 +208,24 @@ function interleaveMarkets(legs: ParleyLeg[]): ParleyLeg[] {
 }
 
 /**
+ * Primero una selección de cada partido y después las demás: con un solo
+ * deporte la muestra cubre el mayor número de partidos distintos, que es lo
+ * que permite sumar patas (nunca dos del mismo partido) hasta la cuota.
+ */
+function spreadEvents(legs: ParleyLeg[]): ParleyLeg[] {
+  const seen = new Map<string, number>()
+  const ranked = legs.map((leg, order) => {
+    const key = normalizeText(leg.event)
+    const round = seen.get(key) ?? 0
+    seen.set(key, round + 1)
+    return { leg, round, order }
+  })
+  return ranked
+    .sort((a, b) => a.round - b.round || a.order - b.order)
+    .map((item) => item.leg)
+}
+
+/**
  * Toma una muestra equilibrada: alterna deportes y mercados para que las
  * propuestas no queden dominadas por una sola liga o un solo mercado.
  */
@@ -204,7 +239,7 @@ function buildPool(selections: ParleyLeg[]): PoolSelection[] {
   const bySport = new Map<Sport, ParleyLeg[]>(
     SPORT_ORDER.map((sport) => [
       sport,
-      interleaveMarkets([...unique.values()].filter((leg) => leg.sport === sport)),
+      spreadEvents(interleaveMarkets([...unique.values()].filter((leg) => leg.sport === sport))),
     ]),
   )
 
@@ -263,8 +298,11 @@ function findCombos(pool: PoolSelection[]): Record<RiskLevel, ScoredCombo[]> {
 
   const chosen: number[] = []
   const usedEvents = new Set<string>()
+  let steps = 0
 
   function walk(start: number, product: number) {
+    steps += 1
+    if (steps > MAX_SEARCH_STEPS) return
     const size = chosen.length
     let risk: RiskLevel | null = null
 
@@ -273,7 +311,14 @@ function findCombos(pool: PoolSelection[]): Record<RiskLevel, ScoredCombo[]> {
       if (risk && size >= LEG_BOUNDS[risk].min && size <= LEG_BOUNDS[risk].max) {
         const legs = chosen.map((index) => pool[index].leg)
         const combo: Combo = { legs, totalOdds: calculateTotalOdds(legs), risk }
-        combos[risk].push({ ...combo, score: comboScore(combo) })
+        const bucket = combos[risk]
+        bucket.push({ ...combo, score: comboScore(combo) })
+        // Con un solo deporte hay muchísimas combinaciones: se conservan las
+        // mejores sobre la marcha para no ordenar millones al final.
+        if (bucket.length >= MAX_CANDIDATES * 4) {
+          bucket.sort((left, right) => left.score - right.score)
+          bucket.length = MAX_CANDIDATES
+        }
       }
     }
 
@@ -349,9 +394,11 @@ function buildProposal(combo: Combo, index: number, title: string): Parley {
       totalOdds,
     )} dentro del rango ${RISK_META[risk].label} (${
       RISK_META[risk].range
-    }). Combina ${sports
-      .map((sport) => SPORTS_META[sport].label)
-      .join(', ')} sin repetir partido, solo con partidos reales de hoy. Desglose: ${liveCount} ${
+    }). ${
+      sports.length === 1
+        ? `Solo ${SPORTS_META[sports[0]].label}`
+        : `Combina ${sports.map((sport) => SPORTS_META[sport].label).join(', ')}`
+    } sin repetir partido, solo con partidos reales de hoy y mañana. Desglose: ${liveCount} ${
       liveCount === 1 ? 'pata' : 'patas'
     } con cuota real y ${fallbackCount} de respaldo. Probabilidad implícita combinada: ${formatProbability(
       probability,
@@ -382,12 +429,12 @@ function buildTitle(combo: Combo, usedTitles: Set<string>): string {
 /** "Hoy hay 3 partidos reales por jugar (7 selecciones)". */
 function todaySummary(pool: TodayPool, scope: string): string {
   if (pool.events === 0) {
-    return `Hoy no hay partidos reales${scope} por jugar con cuotas disponibles`
+    return `Hoy y mañana no hay partidos reales${scope} por jugar con cuotas disponibles`
   }
   const events = pool.events === 1 ? '1 partido real' : `${pool.events} partidos reales`
   const selections =
     pool.selections.length === 1 ? '1 selección' : `${pool.selections.length} selecciones`
-  return `Hoy hay ${events}${scope} por jugar (${selections})`
+  return `Hoy y mañana hay ${events}${scope} por jugar (${selections})`
 }
 
 function buildMessage(
@@ -404,10 +451,10 @@ function buildMessage(
     const labels = list.map((risk) => `${RISK_META[risk].shortLabel} (${RISK_META[risk].range})`)
     return labels.length > 1 ? `${labels.slice(0, -1).join(', ')} ni ${labels.at(-1)}` : labels[0]
   }
-  const noFiller = 'No se usan partidos de respaldo ni de otros días.'
+  const noFiller = 'No se usan partidos de respaldo ni de otros días ni de otros deportes.'
   if (added.length === 0) {
     if (pool.events < 2) {
-      return `${todaySummary(pool, scope)}: se necesitan al menos 2 partidos distintos de hoy para un parley. ${noFiller}`
+      return `${todaySummary(pool, scope)}: se necesitan al menos 2 partidos distintos para un parley. ${noFiller}`
     }
     return totalCombos === 0
       ? `${todaySummary(pool, scope)}: no alcanzan para armar ${rangeText(risks)} con sus cuotas. ${noFiller}`
@@ -416,8 +463,8 @@ function buildMessage(
 
   const addedText =
     added.length === 1
-      ? `Se agregó 1 propuesta nueva${scope} con partidos reales de hoy`
-      : `Se agregaron ${added.length} propuestas nuevas${scope} con partidos reales de hoy`
+      ? `Se agregó 1 propuesta nueva${scope} con partidos reales de hoy y mañana`
+      : `Se agregaron ${added.length} propuestas nuevas${scope} con partidos reales de hoy y mañana`
   const summary = `${todaySummary(pool, scope)}.`
 
   if (missing.length === 0) {

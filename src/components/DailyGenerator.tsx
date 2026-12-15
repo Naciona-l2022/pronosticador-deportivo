@@ -84,8 +84,8 @@ export function DailyGenerator({
             Parleys del día
           </p>
           <p className="mt-0.5 text-[12px] leading-snug text-slate-400">
-            Solo partidos reales de hoy, {formatLongDay(today.todayKey)} (hora de
-            Colombia), que aún no empiezan:{' '}
+            Solo partidos reales de hoy, {formatLongDay(today.todayKey)}, y mañana (hora de
+            Colombia) que aún no empiezan:{' '}
             <span className="font-semibold text-slate-200">
               {today.events === 1 ? '1 partido' : `${today.events} partidos`} ·{' '}
               {today.selections.length === 1
@@ -94,7 +94,7 @@ export function DailyGenerator({
             </span>{' '}
             de {sportLabel} para{' '}
             {risks.map((level) => RISK_META[level].shortLabel).join(', ')}. Una pata por
-            partido.
+            partido{sport === 'todos' ? '; combina los deportes disponibles' : `; solo ${sportLabel}`}.
             {excluded > 0 ? (
               <span className="text-slate-500">
                 {' '}
@@ -112,14 +112,16 @@ export function DailyGenerator({
           type="button"
           onClick={handleGenerate}
           disabled={disabled}
-          className="inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-acid px-3.5 text-[12.5px] sm:w-auto font-semibold text-[#0b0e13] transition-colors hover:bg-[#d3f08a] focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-slate-500"
+          className="inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg bg-acid px-3.5 text-[12.5px] sm:w-auto font-semibold text-[#0b0e13] transition-colors hover:bg-[#8cc2ff] focus-visible:ring-2 focus-visible:ring-white/50 focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-slate-500"
         >
           <PlusIcon className="h-3.5 w-3.5" />
           {loading
             ? 'Consultando cuotas…'
             : today.events < 2
-              ? 'Buscar partidos de hoy'
-              : 'Generar parleys del día'}
+              ? 'Buscar partidos de hoy y mañana'
+              : sport === 'todos'
+                ? 'Generar parleys'
+                : `Generar parleys de ${sportLabel}`}
         </button>
       </div>
 
