@@ -179,6 +179,7 @@ export const MARKET_LABELS: Record<Market, string> = {
   'Tiros de Esquina': 'Tiros de Esquina',
   Amarillas: 'Amarillas',
   'Tiro al Arco de Jugador': 'Tiro al Arco de Jugador',
+  'Atajadas del Arquero': 'Atajadas del Arquero',
 }
 
 export const SUPPORTED_MARKETS: Market[] = [
@@ -189,6 +190,7 @@ export const SUPPORTED_MARKETS: Market[] = [
   'Tiros de Esquina',
   'Amarillas',
   'Tiro al Arco de Jugador',
+  'Atajadas del Arquero',
 ]
 
 /* -------------------------------------------------------------------------- */

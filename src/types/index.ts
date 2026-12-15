@@ -12,9 +12,10 @@ export type Market =
   | 'Tiros de Esquina'
   | 'Amarillas'
   | 'Tiro al Arco de Jugador'
+  | 'Atajadas del Arquero'
 
 /** Origen visible de una selección o propuesta. */
-export type DataSourceLabel = 'API deportiva' | 'Simulado / Respaldo' | 'Cuota manual'
+export type DataSourceLabel = 'API deportiva' | 'Simulado / Respaldo' | 'Cuota manual' | 'Cuota estimada'
 
 /** Resultado corto de un encuentro: victoria, empate o derrota. */
 export type FormResult = 'V' | 'E' | 'D'
@@ -84,6 +85,11 @@ export interface ParleyLeg {
    * el usuario en el constructor (no se inventa). Nunca es esDatoReal.
    */
   cuotaManual?: boolean
+  /**
+   * La cuota es una referencia estimada (no viene de la API) que el usuario
+   * puede editar. Siempre va con cuotaManual y nunca es esDatoReal.
+   */
+  cuotaEstimada?: boolean
   /** ID del evento en la fuente (The Odds API) para buscar su resultado final. */
   eventoId?: string
   /** Clave de la liga en la fuente (p. ej. soccer_epl) para consultar marcadores. */

@@ -826,6 +826,10 @@ const MARKET_ALIASES: Record<string, Market> = {
   corners: 'Tiros de Esquina',
   tarjetas: 'Amarillas',
   'tiros al arco': 'Tiro al Arco de Jugador',
+  atajadas: 'Atajadas del Arquero',
+  'atajadas del portero': 'Atajadas del Arquero',
+  'goalkeeper saves': 'Atajadas del Arquero',
+  saves: 'Atajadas del Arquero',
 }
 
 function parseSport(value: unknown): Sport | null {

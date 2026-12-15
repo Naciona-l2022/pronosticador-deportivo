@@ -168,13 +168,15 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
               className={`rounded border px-1.5 py-0.5 text-[10.5px] font-semibold whitespace-nowrap ${
                 leg.esDatoReal
                   ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300'
-                  : leg.cuotaManual
+                  : leg.cuotaEstimada
+                    ? 'border-sky-400/25 bg-sky-400/10 text-sky-300'
+                    : leg.cuotaManual
                     ? 'border-amber-400/25 bg-amber-400/10 text-amber-200'
                     : 'border-line/80 bg-white/[0.03] text-slate-400'
               }`}
               title={`Origen de la cuota: ${leg.fuenteDato}`}
             >
-              {leg.esDatoReal ? 'Cuota real' : leg.cuotaManual ? 'Cuota manual' : 'Respaldo'}
+              {leg.esDatoReal ? 'Cuota real' : leg.cuotaEstimada ? 'Cuota estimada' : leg.cuotaManual ? 'Cuota manual' : 'Respaldo'}
             </span>
           </div>
 
@@ -311,6 +313,13 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
                     Fuente: {leg.esDatoReal ? 'API deportiva' : 'Simulado / Respaldo'} · datos de demostración
                   </p>
                 </div>
+              ) : leg.cuotaEstimada ? (
+                <p className="rounded-lg border border-sky-400/20 bg-sky-400/[0.04] px-2.5 py-2 text-[10.5px] leading-snug text-slate-400">
+                  Partido real. La cuota{' '}
+                  <span className="font-mono text-slate-200">{formatOdds(leg.odds)}</span> es una
+                  referencia estimada (la API no entrega este mercado) que pudiste editar: no viene
+                  de una casa de apuestas ni hay estadísticas del arquero.
+                </p>
               ) : leg.cuotaManual ? (
                 <p className="rounded-lg border border-amber-400/20 bg-amber-400/[0.04] px-2.5 py-2 text-[10.5px] leading-snug text-slate-400">
                   Partido real del Centro de Partidos. La cuota{' '}

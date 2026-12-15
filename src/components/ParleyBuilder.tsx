@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
-import type { Parley, ParleyLeg, Sport, SportFilter } from '../types'
+import type { Market, Parley, ParleyLeg, Sport, SportFilter } from '../types'
 import { formatCurrency, formatOdds, formatSignedCurrency } from '../utils/format'
-import { RISK_FIT_SUFFIX, RISK_META, SPORTS_META, SPORT_ORDER, riskFitNote } from '../utils/parley'
+import { RISK_FIT_SUFFIX, RISK_META, SPORTS_META, SPORT_ORDER, SUPPORTED_MARKETS, riskFitNote } from '../utils/parley'
+import { parseEvent } from '../utils/matches'
+import { FreeMarketPanel } from './FreeMarketPanel'
 import { assignRiskLevel, calculateParley, calculatePayout } from '../utils/parleyCalculator'
 import { SOUTH_AMERICA_ODDS_KEYS } from '../services/matchCenterService'
 import { upcomingWindowSelections, type WindowSelection } from '../utils/selectionWindow'
@@ -97,6 +99,12 @@ function inDayWindow(selection: ParleyLeg, window: DayWindow, now = Date.now()):
   return day === (window === 'hoy' ? today : addDays(today, 1))
 }
 
+/** Equipos de un partido "Local vs Visitante". */
+function eventTeams(event: string): string[] {
+  const sides = parseEvent(event)
+  return sides ? [sides.home, sides.away] : []
+}
+
 /** Un grupo por deporte visible, aunque esté vacío (para avisarlo). */
 function groupSelectionsBySport(available: WindowSelection[], sports: Sport[]) {
   return sports.map((sport) => ({
@@ -125,6 +133,37 @@ export function ParleyBuilder({
           visibleSports.includes(selection.sport) && inDayWindow(selection, dayWindow),
       ),
     [selections, visibleSports, dayWindow],
+  )
+  // Filtros libres del listado: un mercado concreto y/o un equipo.
+  const [marketFilter, setMarketFilter] = useState<Market | 'todos'>('todos')
+  const [teamFilter, setTeamFilter] = useState('')
+  const [freeOpen, setFreeOpen] = useState(false)
+  const teams = useMemo(
+    () =>
+      [...new Set(visibleSelections.flatMap(({ selection }) => eventTeams(selection.event)))].sort((a, b) =>
+        a.localeCompare(b, 'es'),
+      ),
+    [visibleSelections],
+  )
+  const activeTeam = teams.includes(teamFilter) ? teamFilter : ''
+  const teamSelections = useMemo(
+    () =>
+      activeTeam
+        ? visibleSelections.filter(({ selection }) => eventTeams(selection.event).includes(activeTeam))
+        : visibleSelections,
+    [visibleSelections, activeTeam],
+  )
+  const marketCounts = useMemo(() => {
+    const counts = new Map<Market, number>()
+    for (const { selection } of teamSelections) counts.set(selection.market, (counts.get(selection.market) ?? 0) + 1)
+    return counts
+  }, [teamSelections])
+  const listedSelections = useMemo(
+    () =>
+      marketFilter === 'todos'
+        ? teamSelections
+        : teamSelections.filter(({ selection }) => selection.market === marketFilter),
+    [teamSelections, marketFilter],
   )
   const [open, setOpen] = useState(false)
   const [legs, setLegs] = useState<BuilderLeg[]>(() =>
@@ -171,8 +210,8 @@ export function ParleyBuilder({
   }
 
   const groups = useMemo(
-    () => groupSelectionsBySport(visibleSelections, visibleSports),
-    [visibleSelections, visibleSports],
+    () => groupSelectionsBySport(listedSelections, visibleSports),
+    [listedSelections, visibleSports],
   )
   const selectedIds = useMemo(() => new Set(legs.map((leg) => leg.id)), [legs])
 
@@ -266,7 +305,9 @@ export function ParleyBuilder({
       }${fitNote ? ' (tramo más cercano)' : ''}. ${
         resolvedLegs.every((leg) => leg.esDatoReal)
           ? 'Cuotas reales de la API al momento de armarlo: pueden cambiar en la casa de apuestas.'
-          : 'Incluye cuotas escritas a mano: revisa cada pata antes de asumir el riesgo.'
+          : resolvedLegs.some((leg) => leg.cuotaEstimada)
+            ? 'Incluye cuotas estimadas (Atajadas del Arquero) o escritas a mano, no de la API: revisa cada pata antes de asumir el riesgo.'
+            : 'Incluye cuotas escritas a mano: revisa cada pata antes de asumir el riesgo.'
       }`,
       research: resolvedLegs
         .map((leg) => leg.note)
@@ -376,6 +417,78 @@ export function ParleyBuilder({
                 })}
               </div>
 
+              <div
+                role="group"
+                aria-label="Filtrar por mercado"
+                className="mt-2 flex max-w-full min-w-0 flex-wrap items-center gap-1"
+              >
+                <span className="mr-0.5 text-[10px] font-semibold tracking-[0.08em] text-muted uppercase">Mercado</span>
+                {(['todos', ...SUPPORTED_MARKETS] as const).map((item) => {
+                  const active = marketFilter === item
+                  const count = item === 'todos' ? teamSelections.length : (marketCounts.get(item) ?? 0)
+                  return (
+                    <button
+                      key={item}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setMarketFilter(item)}
+                      className={`inline-flex h-6 shrink-0 items-center gap-1 rounded-full border px-2 text-[11px] font-medium whitespace-nowrap transition-all focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none ${
+                        active
+                          ? 'border-acid/45 bg-acid/[0.12] text-white pill-glow'
+                          : 'border-white/[0.08] bg-white/[0.02] text-slate-400 hover:border-white/15 hover:text-slate-200'
+                      }`}
+                    >
+                      {item === 'todos' ? 'Todos' : item}
+                      <span className="font-mono text-[10px] text-slate-500 tabular-nums">{count}</span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              <label className="mt-2 flex min-w-0 items-center gap-2">
+                <span className="shrink-0 text-[10px] font-semibold tracking-[0.08em] text-muted uppercase">Equipo</span>
+                <select
+                  value={activeTeam}
+                  onChange={(event) => setTeamFilter(event.target.value)}
+                  className="h-8 w-full min-w-0 rounded-lg border border-white/10 bg-black/40 px-2 text-[11.5px] text-slate-100 outline-none focus:border-acid/50 focus:ring-2 focus:ring-acid/20"
+                >
+                  <option value="">Todos los equipos</option>
+                  {teams.map((item) => (
+                    <option key={item} value={item}>
+                      {item}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <div className="mt-2 rounded-xl border border-white/[0.08] bg-white/[0.02]">
+                <button
+                  type="button"
+                  onClick={() => setFreeOpen((current) => !current)}
+                  aria-expanded={freeOpen}
+                  className="flex w-full items-center gap-2 px-2.5 py-2 text-left focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none"
+                >
+                  <PlusIcon className="h-3.5 w-3.5 shrink-0 text-acid" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[12px] font-semibold text-white">Mercado libre</span>
+                    <span className="block truncate text-[10.5px] text-slate-400">
+                      Cualquier mercado y equipo · incluye Atajadas del Arquero
+                    </span>
+                  </span>
+                  <ChevronDownIcon className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${freeOpen ? 'rotate-180' : ''}`} />
+                </button>
+                {freeOpen ? (
+                  <div className="border-t border-white/[0.06] p-2.5">
+                    <FreeMarketPanel
+                      selections={visibleSelections.map(({ selection }) => selection)}
+                      team={activeTeam}
+                      selectedIds={selectedIds}
+                      onAdd={addSelection}
+                    />
+                  </div>
+                ) : null}
+              </div>
+
               <div className="no-scrollbar mt-2 max-h-[430px] space-y-3 overflow-y-auto pr-0.5">
                 {groups.map(({ sport, selections }) => (
                   <div key={sport}>
@@ -388,9 +501,11 @@ export function ParleyBuilder({
                     </p>
                     {selections.length === 0 ? (
                       <p className="mt-1.5 rounded-lg border border-dashed border-line/80 bg-base/30 px-2.5 py-2 text-[11px] leading-snug text-slate-400">
-                        No hay encuentros de {SPORTS_META[sport].label} programados{' '}
-                        {DAY_WINDOW_EMPTY[dayWindow]} con cuotas reales disponibles. No se
-                        muestran partidos de ejemplo.
+                        {marketFilter !== 'todos' || activeTeam
+                          ? `Sin cuotas reales de la API para ${marketFilter === 'todos' ? 'ese filtro' : marketFilter}${
+                              activeTeam ? ` de ${activeTeam}` : ''
+                            } en esta fecha. Ármalo en «Mercado libre» (cuota estimada o escrita por ti).`
+                          : `No hay encuentros de ${SPORTS_META[sport].label} programados ${DAY_WINDOW_EMPTY[dayWindow]} con cuotas reales disponibles. No se muestran partidos de ejemplo.`}
                       </p>
                     ) : null}
                     {sport === 'futbol' &&
@@ -529,25 +644,30 @@ export function ParleyBuilder({
                   {legs.map((leg, index) => (
                     <li
                       key={leg.id}
-                      className="flex items-center gap-2 rounded-lg border border-line/70 bg-panel p-2"
+                      className="flex flex-wrap items-center gap-2 rounded-lg border border-line/70 bg-panel p-2"
                     >
                       <span className="grid h-5 w-5 shrink-0 place-items-center rounded border border-line/80 bg-white/[0.04] font-mono text-[10.5px] text-slate-400">
                         {index + 1}
                       </span>
                       <LegCrest leg={leg} size="xs" />
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-[11.5px] font-semibold text-slate-100">
+                      <div className="min-w-0 flex-1 basis-[10.5rem]">
+                        <p className="text-[11.5px] leading-snug font-semibold break-words text-slate-100">
                           {leg.selection}
                         </p>
-                        <p className="truncate text-[10.5px] text-slate-400">
+                        <p className="text-[10.5px] leading-snug break-words text-slate-400">
                           {leg.event} · {leg.market} {leg.line}
                         </p>
-                        {leg.cuotaManual ? (
-                          <p className="truncate text-[10px] text-amber-200/80">
+                        {leg.cuotaEstimada ? (
+                          <p className="text-[10px] leading-snug text-sky-300/90" title="Referencia estimada: no viene de la API">
+                            Cuota estimada · edítala con la de tu casa
+                          </p>
+                        ) : leg.cuotaManual ? (
+                          <p className="text-[10px] leading-snug text-amber-200/80">
                             Cuota manual · escribe la de tu casa
                           </p>
                         ) : null}
                       </div>
+                      <div className="ml-auto flex shrink-0 items-center gap-1.5">
                       <label
                         className={`flex shrink-0 items-center gap-1 rounded-md border bg-base/70 px-1.5 py-1 focus-within:border-acid/50 ${
                           isValidOddsInput(leg.oddsInput) ? 'border-line' : 'border-amber-400/50'
@@ -577,6 +697,7 @@ export function ParleyBuilder({
                       >
                         <XIcon className="h-3 w-3" />
                       </button>
+                      </div>
                     </li>
                   ))}
                 </ul>
@@ -653,7 +774,7 @@ export function ParleyBuilder({
                 type="button"
                 onClick={handleAdd}
                 disabled={!canAdd}
-                className="mt-2.5 flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-acid px-3 text-[12px] font-bold text-black transition hover:bg-[#e2ff7a] focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-slate-500"
+                className="mt-2.5 flex h-10 w-full items-center justify-center gap-1.5 rounded-lg bg-acid px-3 text-[12px] font-bold text-black transition hover:bg-[#8cc2ff] focus-visible:ring-2 focus-visible:ring-white/60 focus-visible:outline-none disabled:cursor-not-allowed disabled:bg-white/10 disabled:text-slate-500"
               >
                 <PlusIcon className="h-3.5 w-3.5" />
                 {addLabel}
