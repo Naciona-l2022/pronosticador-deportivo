@@ -136,12 +136,12 @@ export function Header({
                   >
                     {option.id === 'todos' ? (
                       <LayersIcon
-                        className="h-3.5 w-3.5 text-slate-400"
+                        className={`h-4 w-4 shrink-0 ${active ? 'text-acid' : 'text-slate-400'}`}
                       />
                     ) : (
                       <SportIcon
                         sport={option.id}
-                        className={`h-3.5 w-3.5 ${SPORTS_META[option.id].iconClass}`}
+                        className={`h-4 w-4 transition-opacity ${active ? 'opacity-100' : 'opacity-75'}`}
                       />
                     )}
                     {option.label}

@@ -327,7 +327,7 @@ export function ParleyBuilder({
                     <p className="flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-300">
                       <SportIcon
                         sport={sport}
-                        className={`h-3.5 w-3.5 ${SPORTS_META[sport].iconClass}`}
+                        className="h-4 w-4"
                       />
                       {SPORTS_META[sport].label}
                     </p>

@@ -473,7 +473,7 @@ function LeagueHeader({ name, badge, sport }: { name: string; badge: string | nu
           className="h-4 w-4 shrink-0 object-contain"
         />
       ) : sport === 'tenis' ? (
-        <SportIcon sport="tenis" className="h-3.5 w-3.5 text-slate-500" />
+        <SportIcon sport="tenis" className="h-4 w-4" />
       ) : (
         <CompetitionBadge competition={name} />
       )}
@@ -767,7 +767,7 @@ export function MatchCenter({
                       active ? 'bg-white/[0.08] text-white' : 'text-slate-400 hover:text-white'
                     }`}
                   >
-                    <SportIcon sport={value} className={`h-3.5 w-3.5 ${SPORTS_META[value].iconClass}`} />
+                    <SportIcon sport={value} className={`h-4 w-4 transition-opacity ${active ? 'opacity-100' : 'opacity-75'}`} />
                     {SPORTS_META[value].label}
                   </button>
                 )

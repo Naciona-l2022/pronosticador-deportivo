@@ -4,7 +4,6 @@ import { formatOdds, formatProbability } from '../utils/format'
 import { parseEvent } from '../utils/matches'
 import { formatRelativeKickoff } from '../utils/week'
 import { alignScore, evaluateLeg } from '../utils/parleySettlement'
-import { SPORTS_META } from '../utils/parley'
 import { impliedProbability } from '../utils/parleyCalculator'
 import { CalendarIcon, ChevronDownIcon, SportIcon } from './icons'
 import { LegCrest } from './TeamCrest'
@@ -123,7 +122,6 @@ function MatchStatusLine({ leg, state }: { leg: ParleyLeg; state: LegMatchState 
 }
 
 export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemProps) {
-  const sport = SPORTS_META[leg.sport]
   const research = leg.investigacion
   const consensus = leg.consenso ?? null
   const { result, reason } = legResult(leg, matchState)
@@ -159,7 +157,7 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
               {resultBadge.label}
             </span>
             <span className="inline-flex items-center gap-1 rounded border border-line/80 bg-white/[0.04] px-1.5 py-0.5 font-medium text-slate-300">
-              <SportIcon sport={leg.sport} className={`h-3 w-3 ${sport.iconClass}`} />
+              <SportIcon sport={leg.sport} className="h-3.5 w-3.5" />
               {leg.market}
             </span>
             <span className="rounded border border-white/[0.06] bg-white/[0.05] px-1.5 py-0.5 font-mono text-slate-300">

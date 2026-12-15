@@ -75,7 +75,7 @@ function SportChip({ sport }: { sport: Sport }) {
     <span
       className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-semibold ${meta.chipClass}`}
     >
-      <SportIcon sport={sport} className="h-3 w-3" />
+      <SportIcon sport={sport} className="h-3.5 w-3.5" />
       {meta.label}
     </span>
   )
