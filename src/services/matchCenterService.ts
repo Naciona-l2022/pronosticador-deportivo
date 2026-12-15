@@ -488,6 +488,8 @@ function tsdbStatus(raw: Record<string, unknown>, start: string): Pick<CenterMat
   if (text(raw.strPostponed)?.toLowerCase() === 'yes' || TSDB_POSTPONED.has(status)) {
     return { status: 'postponed', detail: null }
   }
+  // Sin haber llegado la hora de inicio no hay partido en juego ni terminado.
+  if (Date.parse(start) > Date.now() + 5 * MIN) return { status: 'upcoming', detail: null }
   if (TSDB_FINISHED.has(status)) return { status: 'finished', detail: null }
   if (status in TSDB_LIVE_DETAIL) {
     const minute = progress && /^\d+/.test(progress) ? `${progress.replace(/'+$/, '')}'` : null
@@ -966,8 +968,35 @@ async function loadLeagueCatalog(
   return { leagues: buildLeagueOptions(sport, rows), note: null }
 }
 
+/**
+ * Margen por relojes desajustados: un feed puede marcar el saque inicial un
+ * par de minutos antes de la hora oficial.
+ */
+const KICKOFF_TOLERANCE_MS = 5 * MIN
+
+/** true si, según la hora de inicio real (UTC), el partido aún no empieza. */
+export function notStartedYet(startIso: string, now = Date.now()): boolean {
+  const start = Date.parse(startIso)
+  return !Number.isNaN(start) && start > now + KICKOFF_TOLERANCE_MS
+}
+
+/**
+ * Regla estricta de estado. "En vivo" y "Finalizado" exigen que la hora de
+ * inicio ya haya pasado: si un feed marca en juego (o con marcador) un partido
+ * que según su horario todavía no arranca, se muestra Pendiente con su hora y
+ * sin marcador. Se comparan timestamps absolutos, no fechas locales.
+ */
+export function applyStatusRule(match: CenterMatch, now = Date.now()): CenterMatch {
+  if (match.status === 'upcoming' || match.status === 'postponed') return match
+  if (!notStartedYet(match.start, now)) return match
+  return { ...match, status: 'upcoming', detail: null, homeScore: null, awayScore: null }
+}
+
 function sortMatches(matches: CenterMatch[]): CenterMatch[] {
-  return [...matches].sort((a, b) => a.start.localeCompare(b.start) || a.home.localeCompare(b.home))
+  const now = Date.now()
+  return matches
+    .map((match) => applyStatusRule(match, now))
+    .sort((a, b) => a.start.localeCompare(b.start) || a.home.localeCompare(b.home))
 }
 
 /**
@@ -1241,6 +1270,18 @@ async function espnStates(
         .flatMap((result) => result.games)
         .find((candidate) => matchesPending(item, candidate.home, candidate.away, Date.parse(candidate.start)))
       if (!game) return
+      if (notStartedYet(game.start) && game.status !== 'postponed') {
+        states.set(item.key, {
+          status: 'upcoming',
+          home: game.home,
+          away: game.away,
+          homeScore: null,
+          awayScore: null,
+          detail: null,
+          source: 'ESPN',
+        })
+        return
+      }
       states.set(item.key, {
         status: game.status,
         home: game.home,
@@ -1558,9 +1599,9 @@ export async function resolveLegacyLegs(parleys: Parley[]): Promise<Map<string, 
 }
 
 export const MATCH_STATUS_LABEL: Record<MatchStatus, string> = {
-  live: 'En directo',
+  live: 'En vivo',
   finished: 'Finalizado',
-  upcoming: 'Próximo',
+  upcoming: 'Pendiente',
   postponed: 'Aplazado',
   unknown: 'Sin confirmar',
 }

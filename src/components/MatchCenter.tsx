@@ -45,9 +45,9 @@ type StatusTab = 'todos' | 'live' | 'finished' | 'upcoming'
 
 const STATUS_TABS: { id: StatusTab; label: string }[] = [
   { id: 'todos', label: 'Todos' },
-  { id: 'live', label: 'En directo' },
+  { id: 'live', label: 'En vivo' },
   { id: 'finished', label: 'Finalizados' },
-  { id: 'upcoming', label: 'Próximos' },
+  { id: 'upcoming', label: 'Pendientes' },
 ]
 
 const OPEN_STORAGE_KEY = 'pronosticador-pro:agenda-abierta'
@@ -68,12 +68,12 @@ const SAME_MATCH_WINDOW_MS = 18 * 60 * 60 * 1000
 
 const SOURCE_TAG: Record<MatchSource, { label: string; title: string; className: string }> = {
   espn: {
-    label: 'En vivo',
+    label: 'ESPN',
     title: 'Marcador de ESPN (gratis): se actualiza cada 30 s con partidos en juego',
     className: 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300',
   },
   odds_live: {
-    label: 'En vivo',
+    label: 'Marcador API',
     title: 'Marcador o estado confirmado por The Odds API (scores)',
     className: 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300',
   },
@@ -166,7 +166,7 @@ function StatusCell({ match }: { match: CenterMatch }) {
             <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-rose-400 opacity-60" />
             <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-rose-400" />
           </span>
-          En directo
+          En vivo
         </span>
         {match.detail ? (
           <span className="mt-0.5 block font-mono text-[11px] text-rose-200/80">{match.detail}</span>
@@ -175,13 +175,16 @@ function StatusCell({ match }: { match: CenterMatch }) {
     )
   }
   if (match.status === 'finished') {
-    return <span className="text-[11px] font-semibold text-slate-400">Final</span>
+    return <span className="text-[11px] font-semibold text-slate-400">Finalizado</span>
   }
   if (match.status === 'postponed') {
     return <span className="text-[11px] font-semibold text-amber-300">Aplazado</span>
   }
   return (
     <div className="leading-tight">
+      <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+        Pendiente
+      </span>
       <span className="font-mono text-[12px] font-semibold text-slate-200">
         {formatLocalTime(match.start)}
       </span>
@@ -634,7 +637,7 @@ export function MatchCenter({
               {hasLive ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-rose-400/30 bg-rose-400/10 px-1.5 py-px text-[10px] font-semibold text-rose-300">
                   <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-hidden="true" />
-                  En directo
+                  En vivo
                 </span>
               ) : null}
             </span>
@@ -930,7 +933,9 @@ export function MatchCenter({
                 </summary>
                 <ul className="mt-1.5 space-y-1">
                   <li className="text-slate-500">
-                    En vivo = marcador de ESPN (gratis, cada 30 s con partidos en juego) o de
+                    Estado: En vivo solo si ya pasó la hora de inicio y no ha terminado ·
+                    Pendiente = aún no empieza (con su hora) · Finalizado = terminado. Fuente:
+                    ESPN = marcador gratis (cada 30 s con partidos en juego) · Marcador API =
                     The Odds API en ligas sin ESPN · Agenda = solo horario · Resultados =
                     TheSportsDB · Respaldo = datos simulados sin fecha. Las cuotas se
                     refrescan aparte (cada 30 min) para cuidar los créditos.
