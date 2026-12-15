@@ -2,10 +2,15 @@ import type { Parley, ParleyResultStatus, Sport } from '../types'
 import {
   formatCurrency,
   formatOdds,
+  formatProbability,
   formatSignedCurrency,
 } from '../utils/format'
 import { SPORTS_META, RISK_META, getParleySports } from '../utils/parley'
-import { calculateParley, calculatePayout } from '../utils/parleyCalculator'
+import {
+  calculateParley,
+  calculatePayout,
+  combinedImpliedProbability,
+} from '../utils/parleyCalculator'
 import { ConfidenceMeter } from './ConfidenceMeter'
 import { ParleyLegItem } from './ParleyLegItem'
 import { ResultControl } from './ResultControl'
@@ -42,6 +47,8 @@ export function ParleyCard({
   const payout = calculatePayout(stake, totalOdds)
   const sports = getParleySports(parley)
   const liveLegs = parley.legs.filter((leg) => leg.esDatoReal).length
+  const fallbackLegs = parley.legs.length - liveLegs
+  const probability = combinedImpliedProbability(parley.legs)
   const source =
     liveLegs === parley.legs.length
       ? {
@@ -115,7 +122,31 @@ export function ParleyCard({
           <ConfidenceMeter confidence={parley.confidence} />
         </div>
 
-        <div className="mt-4 grid grid-cols-3 overflow-hidden rounded-xl border border-line/80 bg-base/40">
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          <div className="rounded-lg border border-line/70 bg-white/[0.025] px-2.5 py-2">
+            <p className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
+              Origen de las patas
+            </p>
+            <p className="mt-0.5 font-mono text-[11.5px] font-semibold">
+              <span className="text-emerald-300">{liveLegs} en vivo</span>
+              <span className="text-slate-500"> · </span>
+              <span className="text-slate-300">{fallbackLegs} respaldo</span>
+            </p>
+          </div>
+          <div
+            className="rounded-lg border border-line/70 bg-white/[0.025] px-2.5 py-2"
+            title="Producto de 1 / cuota de cada pata (= 1 / cuota total)"
+          >
+            <p className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
+              Prob. implícita combinada
+            </p>
+            <p className="mt-0.5 font-mono text-[11.5px] font-semibold text-white">
+              {formatProbability(probability)}
+            </p>
+          </div>
+        </div>
+
+        <div className="mt-3 grid grid-cols-3 overflow-hidden rounded-xl border border-line/80 bg-base/40">
           <div className="px-2.5 py-2.5">
             <p className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
               Inversión

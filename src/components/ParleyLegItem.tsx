@@ -1,6 +1,7 @@
 import type { FormResult, ParleyLeg } from '../types'
-import { formatOdds } from '../utils/format'
+import { formatOdds, formatProbability } from '../utils/format'
 import { SPORTS_META } from '../utils/parley'
+import { impliedProbability } from '../utils/parleyCalculator'
 import { ChevronDownIcon, SportIcon } from './icons'
 
 interface ParleyLegItemProps {
@@ -14,9 +15,29 @@ const FORM_CLASS: Record<FormResult, string> = {
   D: 'border-rose-400/30 bg-rose-400/10 text-rose-300',
 }
 
+/** Ventaja de la mejor cuota sobre la mediana a partir de la cual se avisa. */
+const VALUE_THRESHOLD = 5
+
+/** Lectura de la dispersión entre casas (rango mejor-peor sobre la mediana). */
+function consensusLabel(dispersion: number): string {
+  if (dispersion < 5) return 'consenso alto'
+  if (dispersion < 12) return 'consenso medio'
+  return 'mercado dividido'
+}
+
+function MetricRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-baseline justify-between gap-2">
+      <span className="text-[10px] leading-snug text-slate-400">{label}</span>
+      <span className="shrink-0 font-mono text-[11px] font-semibold text-white">{value}</span>
+    </div>
+  )
+}
+
 export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
   const sport = SPORTS_META[leg.sport]
   const research = leg.investigacion
+  const consensus = leg.consenso ?? null
 
   return (
     <li className="p-3 transition-colors hover:bg-white/[0.025]">
@@ -67,56 +88,114 @@ export function ParleyLegItem({ leg, index }: ParleyLegItemProps) {
             </p>
           ) : null}
 
-          {research ? (
-            <details className="group/research mt-2">
-              <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded text-[10px] font-semibold text-slate-400 transition hover:text-acid focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none">
-                <ChevronDownIcon className="h-3 w-3 transition-transform group-open/research:rotate-180" />
-                Ver ficha de investigación
-              </summary>
+          <details className="group/research mt-2">
+            <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded text-[10px] font-semibold text-slate-400 transition hover:text-acid focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none">
+              <ChevronDownIcon className="h-3 w-3 transition-transform group-open/research:rotate-180" />
+              Ver ficha de investigación
+            </summary>
 
-              <div className="mt-1.5 space-y-2 rounded-lg border border-line/70 bg-white/[0.025] p-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
-                    Racha reciente
-                  </span>
-                  <span className="flex items-center gap-1" aria-label={`Racha: ${research.racha.join(' ')}`}>
-                    {research.racha.map((result, position) => (
-                      <span
-                        key={`${result}-${position}`}
-                        className={`grid h-4.5 w-4.5 place-items-center rounded border font-mono text-[9px] font-semibold ${FORM_CLASS[result]}`}
-                      >
-                        {result}
-                      </span>
-                    ))}
-                  </span>
+            <div className="mt-1.5 space-y-2">
+              {/* Métricas calculadas: solo a partir de cuotas reales de la API. */}
+              {leg.esDatoReal ? (
+                <div className="space-y-1.5 rounded-lg border border-emerald-400/20 bg-emerald-400/[0.04] p-2.5">
+                  <p className="text-[9px] font-semibold tracking-[0.1em] text-emerald-300 uppercase">
+                    Calculado de cuotas reales
+                  </p>
+                  <MetricRow
+                    label="Probabilidad implícita (1 / cuota)"
+                    value={formatProbability(impliedProbability(leg.odds))}
+                  />
+                  {consensus ? (
+                    <>
+                      {consensus.probabilidadSinMargen !== null ? (
+                        <MetricRow
+                          label={`Sin margen de las casas (${consensus.margenMercado?.toFixed(1)}%)`}
+                          value={formatProbability(consensus.probabilidadSinMargen)}
+                        />
+                      ) : null}
+                      <MetricRow label="Casas analizadas" value={String(consensus.casas)} />
+                      <MetricRow
+                        label="Mejor cuota vs mediana"
+                        value={`${formatOdds(consensus.mejorCuota)} / ${formatOdds(consensus.cuotaMediana)}`}
+                      />
+                      <MetricRow
+                        label={`Dispersión entre casas · ${consensusLabel(consensus.dispersion)}`}
+                        value={`${consensus.dispersion.toFixed(1)}%`}
+                      />
+                      {consensus.ventajaMejorCuota >= VALUE_THRESHOLD ? (
+                        <p className="text-[9.5px] leading-snug text-emerald-200">
+                          La mejor casa paga {consensus.ventajaMejorCuota.toFixed(1)}% más
+                          que la mediana: compara casas antes de apostar.
+                        </p>
+                      ) : null}
+                    </>
+                  ) : (
+                    <p className="text-[9.5px] text-slate-500">
+                      Sin detalle por casa para esta selección.
+                    </p>
+                  )}
+                  <p className="border-t border-emerald-400/15 pt-1.5 text-[9px] text-slate-500">
+                    Fuente: {leg.fuenteDato} · cuota usada = mediana entre casas
+                  </p>
                 </div>
+              ) : null}
 
-                <div className="flex items-baseline justify-between gap-2 border-t border-line/60 pt-2">
-                  <span className="text-[10px] leading-snug text-slate-400">
-                    {research.promedioClave.etiqueta}
-                  </span>
-                  <span className="shrink-0 font-mono text-[11px] font-semibold text-white">
-                    {research.promedioClave.valor}
-                  </span>
+              {/* Análisis estadístico: solo existe en los datos de respaldo. */}
+              {research ? (
+                <div className="space-y-2 rounded-lg border border-line/70 bg-white/[0.025] p-2.5">
+                  <p className="text-[9px] font-semibold tracking-[0.1em] text-slate-400 uppercase">
+                    Análisis estadístico de respaldo
+                  </p>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[9px] font-semibold tracking-[0.1em] text-muted uppercase">
+                      Racha reciente
+                    </span>
+                    <span className="flex items-center gap-1" aria-label={`Racha: ${research.racha.join(' ')}`}>
+                      {research.racha.map((result, position) => (
+                        <span
+                          key={`${result}-${position}`}
+                          className={`grid h-4.5 w-4.5 place-items-center rounded border font-mono text-[9px] font-semibold ${FORM_CLASS[result]}`}
+                        >
+                          {result}
+                        </span>
+                      ))}
+                    </span>
+                  </div>
+
+                  <div className="flex items-baseline justify-between gap-2 border-t border-line/60 pt-2">
+                    <span className="text-[10px] leading-snug text-slate-400">
+                      {research.promedioClave.etiqueta}
+                    </span>
+                    <span className="shrink-0 font-mono text-[11px] font-semibold text-white">
+                      {research.promedioClave.valor}
+                    </span>
+                  </div>
+
+                  <p className="text-[10px] leading-snug text-slate-400">
+                    <span className="font-semibold text-slate-300">Contexto:</span>{' '}
+                    {research.contexto}
+                  </p>
+                  <p className="border-l border-acid/40 pl-2 text-[10px] leading-snug text-slate-300">
+                    {research.conclusion}
+                  </p>
+                  {!leg.esDatoReal ? (
+                    <MetricRow
+                      label="Probabilidad implícita (cuota de respaldo)"
+                      value={formatProbability(impliedProbability(leg.odds))}
+                    />
+                  ) : null}
+                  <p className="border-t border-line/60 pt-1.5 text-[9px] text-slate-500">
+                    Fuente: {leg.esDatoReal ? 'API deportiva' : 'Simulado / Respaldo'} · datos de demostración
+                  </p>
                 </div>
-
-                <p className="text-[10px] leading-snug text-slate-400">
-                  <span className="font-semibold text-slate-300">Contexto:</span>{' '}
-                  {research.contexto}
+              ) : (
+                <p className="rounded-lg border border-line/60 px-2.5 py-2 text-[9.5px] leading-snug text-slate-500">
+                  Sin estadísticas de partido: la API solo entrega cuotas, así que
+                  no se muestran rachas ni promedios.
                 </p>
-                <p className="border-l border-acid/40 pl-2 text-[10px] leading-snug text-slate-300">
-                  {research.conclusion}
-                </p>
-                <p className="border-t border-line/60 pt-1.5 text-[9px] text-slate-500">
-                  Fuente: {leg.fuenteDato}
-                </p>
-              </div>
-            </details>
-          ) : (
-            <p className="mt-1.5 text-[9.5px] leading-snug text-slate-500">
-              Sin ficha estadística: la fuente solo entrega cuotas.
-            </p>
-          )}
+              )}
+            </div>
+          </details>
         </div>
       </div>
     </li>

@@ -30,6 +30,13 @@ export function formatSignedCurrency(value: number): string {
   return `${sign}${amount}`
 }
 
+/** Formatea un porcentaje con 1 decimal: "40.0%". Valores ínfimos: "<0.1%". */
+export function formatProbability(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0.0%'
+  if (value < 0.1) return '<0.1%'
+  return `${value.toFixed(1)}%`
+}
+
 export function formatOdds(odds: number): string {
   return `${odds.toFixed(2)}x`
 }

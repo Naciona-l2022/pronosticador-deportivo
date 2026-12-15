@@ -120,6 +120,29 @@ export function calculatePayout(stake: number, totalOdds: number): Payout {
   }
 }
 
+function roundPercent(value: number): number {
+  return Math.round((value + 1e-9) * 10) / 10
+}
+
+/** Probabilidad implícita de una cuota decimal: 1 / cuota × 100, con 1 decimal. */
+export function impliedProbability(odds: number): number {
+  if (!Number.isFinite(odds) || odds <= 0) return 0
+  return roundPercent(100 / odds)
+}
+
+/**
+ * Probabilidad implícita combinada del parley: producto de las probabilidades
+ * de cada pata (= 1 / cuota total × 100), con 1 decimal.
+ */
+export function combinedImpliedProbability(legs: ReadonlyArray<OddsLeg>): number {
+  if (legs.length === 0) return 0
+  const product = legs.reduce(
+    (total, leg) => total * (Number.isFinite(leg.odds) && leg.odds > 0 ? leg.odds : 1),
+    1,
+  )
+  return roundPercent(100 / product)
+}
+
 /** Utilidad de conveniencia para calcular el retorno de un parley completo. */
 export function calculateParleyPayout(
   legs: ReadonlyArray<ParleyLeg>,

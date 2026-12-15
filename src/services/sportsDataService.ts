@@ -4,6 +4,7 @@ import type {
   FormResult,
   LegResearch,
   Market,
+  MarketConsensus,
   ParleyLeg,
   Sport,
 } from '../types'
@@ -15,7 +16,7 @@ const REAL_SOURCE: DataSourceLabel = 'API deportiva'
 const REQUEST_TIMEOUT_MS = 8000
 
 /** Caché de la sesión: evita gastar peticiones de la API en cada recarga. */
-const CACHE_STORAGE_KEY = 'pronosticador-pro:sports-data:v2'
+const CACHE_STORAGE_KEY = 'pronosticador-pro:sports-data:v3'
 const CACHE_TTL_MS = 30 * 60 * 1000
 /** Tras un fallo de la API se reintenta pronto, pero no en cada clic. */
 const FALLBACK_RETRY_MS = 60 * 1000
@@ -86,7 +87,7 @@ interface ApiConfig {
 }
 
 interface CachedEntry {
-  version: 2
+  version: 3
   source: string
   savedAt: number
   snapshot: SportsDataSnapshot
@@ -151,6 +152,42 @@ function median(values: number[]): number {
   return sorted.length % 2 === 0
     ? (sorted[middle - 1] + sorted[middle]) / 2
     : sorted[middle]
+}
+
+function roundPercent(value: number): number {
+  return Math.round((value + 1e-9) * 10) / 10
+}
+
+/**
+ * Consenso de una selección a partir de los precios reales de cada casa.
+ * `marketMedians` son las cuotas medianas de todos los resultados del mercado
+ * (por ejemplo local, visitante y empate). Si falta alguno, no se calcula margen.
+ */
+function buildConsensus(
+  prices: number[],
+  marketMedians: number[] | null,
+): MarketConsensus {
+  const cuotaMediana = roundOdds(median(prices))
+  const mejorCuota = Math.max(...prices)
+  const peorCuota = Math.min(...prices)
+  const overround = marketMedians
+    ? marketMedians.reduce((total, odds) => total + 1 / odds, 0)
+    : null
+  const validOverround = overround !== null && overround > 1 ? overround : null
+
+  return {
+    casas: prices.length,
+    cuotaMediana,
+    mejorCuota: roundOdds(mejorCuota),
+    peorCuota: roundOdds(peorCuota),
+    dispersion: roundPercent(((mejorCuota - peorCuota) / cuotaMediana) * 100),
+    ventajaMejorCuota: roundPercent((mejorCuota / cuotaMediana - 1) * 100),
+    margenMercado: validOverround === null ? null : roundPercent((validOverround - 1) * 100),
+    probabilidadSinMargen:
+      validOverround === null
+        ? null
+        : roundPercent((1 / cuotaMediana / validOverround) * 100),
+  }
 }
 
 function isValidOdds(value: number): boolean {
@@ -399,6 +436,11 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
     .map((side) => ({ ...side, odds: roundOdds(median(side.prices)) }))
     .sort((left, right) => left.odds - right.odds)
   const favorite = sides[0]
+  // Margen h2h: fútbol necesita local, visitante y empate; el resto, dos lados.
+  const h2hOutcomes = sport === 'futbol' ? [home, away, 'Draw'] : [home, away]
+  const h2hMedians = h2hOutcomes.every((name) => (h2h.get(name)?.length ?? 0) > 0)
+    ? h2hOutcomes.map((name) => median(h2h.get(name) ?? []))
+    : null
   if (favorite && isValidOdds(favorite.odds)) {
     selections.push({
       id: `odds-${eventId}-gana`,
@@ -413,6 +455,7 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
         favorite.prices.length === 1 ? 'casa' : 'casas'
       } · ${kickoff}`,
       investigacion: null,
+      consenso: buildConsensus(favorite.prices, h2hMedians),
       esDatoReal: true,
       fuenteDato: REAL_SOURCE,
     })
@@ -439,7 +482,8 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
       const under = roundOdds(median(entry.under))
       const pickOver = over <= under
       const odds = pickOver ? over : under
-      const books = pickOver ? entry.over.length : entry.under.length
+      const prices = pickOver ? entry.over : entry.under
+      const books = prices.length
       if (isValidOdds(odds)) {
         selections.push({
           id: `odds-${eventId}-goles`,
@@ -452,6 +496,7 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
           odds,
           note: `Cuota mediana de ${books} ${books === 1 ? 'casa' : 'casas'} · ${kickoff}`,
           investigacion: null,
+          consenso: buildConsensus(prices, [median(entry.over), median(entry.under)]),
           esDatoReal: true,
           fuenteDato: REAL_SOURCE,
         })
@@ -810,7 +855,7 @@ function readSessionCache(source: string): CachedEntry | null {
     const raw = window.sessionStorage.getItem(CACHE_STORAGE_KEY)
     if (!raw) return null
     const parsed: unknown = JSON.parse(raw)
-    if (!isRecord(parsed) || parsed.version !== 2 || parsed.source !== source) return null
+    if (!isRecord(parsed) || parsed.version !== 3 || parsed.source !== source) return null
     const savedAt = asNumber(parsed.savedAt)
     if (savedAt === null || Date.now() - savedAt > CACHE_TTL_MS) return null
     const snapshot = parsed.snapshot
@@ -823,7 +868,7 @@ function readSessionCache(source: string): CachedEntry | null {
 
 function writeSessionCache(source: string, snapshot: SportsDataSnapshot): void {
   try {
-    const entry: CachedEntry = { version: 2, source, savedAt: Date.now(), snapshot }
+    const entry: CachedEntry = { version: 3, source, savedAt: Date.now(), snapshot }
     window.sessionStorage.setItem(CACHE_STORAGE_KEY, JSON.stringify(entry))
   } catch {
     // sessionStorage puede estar lleno o bloqueado: se sigue sin caché.

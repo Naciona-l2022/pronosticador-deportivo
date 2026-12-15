@@ -34,6 +34,29 @@ export interface LegResearch {
   conclusion: string
 }
 
+/**
+ * Consenso de mercado calculado solo a partir de las cuotas reales de las casas.
+ * No contiene estadísticas de partido: todo se deriva de precios publicados.
+ */
+export interface MarketConsensus {
+  /** Casas de apuestas que publican esta selección. */
+  casas: number
+  /** Cuota mediana entre casas (es la cuota usada en el parley). */
+  cuotaMediana: number
+  /** Cuota más alta disponible. */
+  mejorCuota: number
+  /** Cuota más baja disponible. */
+  peorCuota: number
+  /** Rango entre la mejor y la peor cuota, en % de la mediana. */
+  dispersion: number
+  /** Cuánto paga la mejor cuota por encima de la mediana, en %. */
+  ventajaMejorCuota: number
+  /** Margen de las casas con las cuotas medianas del mercado, en %. */
+  margenMercado: number | null
+  /** Probabilidad implícita una vez descontado el margen, en %. */
+  probabilidadSinMargen: number | null
+}
+
 export interface ParleyLeg {
   /** Identificador único de la selección dentro del parley. */
   id: string
@@ -56,6 +79,8 @@ export interface ParleyLeg {
    * Es null cuando la fuente solo entrega cuotas: nunca se inventan estadísticas.
    */
   investigacion: LegResearch | null
+  /** Métricas derivadas de las cuotas reales. Solo existe en datos en vivo. */
+  consenso?: MarketConsensus | null
   /** Indica si la selección y sus estadísticas vienen de la API deportiva. */
   esDatoReal: boolean
   /** Etiqueta explícita de la fuente de datos. */

@@ -7,9 +7,14 @@ import type {
   Sport,
   SportFilter,
 } from '../types'
-import { formatOdds, normalizeText } from './format'
+import { formatOdds, formatProbability, normalizeText } from './format'
 import { RISK_META, SPORTS_META, SPORT_ORDER } from './parley'
-import { calculateRiskLevel, calculateTotalOdds } from './parleyCalculator'
+import {
+  calculateRiskLevel,
+  calculateTotalOdds,
+  combinedImpliedProbability,
+  impliedProbability,
+} from './parleyCalculator'
 
 /** Orden en el que se generan las propuestas. */
 export const GENERATOR_RISK_ORDER: RiskLevel[] = [
@@ -29,32 +34,48 @@ const RISK_CONFIDENCE: Record<RiskLevel, number> = {
 const TARGET_ODDS: Record<RiskLevel, number> = {
   moderada: 2.5,
   riesgo: 7,
-  super_riesgo: 12,
+  super_riesgo: 14,
+}
+
+/** Cantidad de patas permitida en cada rango. */
+export const LEG_BOUNDS: Record<RiskLevel, { min: number; max: number }> = {
+  moderada: { min: 2, max: 5 },
+  riesgo: { min: 3, max: 5 },
+  super_riesgo: { min: 4, max: 7 },
+}
+
+/** Cantidad de patas preferida al ordenar las propuestas. */
+const TARGET_LEGS: Record<RiskLevel, number> = {
+  moderada: 2,
+  riesgo: 4,
+  super_riesgo: 5,
 }
 
 /** Tope de selecciones para que la búsqueda de combinaciones siga siendo rápida. */
-const MAX_POOL = 24
-const MAX_LEGS = 5
+const MAX_POOL = 27
+const MAX_LEGS = 7
 const MIN_LEGS = 2
+/** Por encima de esta cuota se deja de extender una combinación. */
+const SEARCH_ODDS_CAP = 30
+/** Candidatos que se conservan por rango tras ordenar. */
+const MAX_CANDIDATES = 400
 const DEFAULT_PER_RISK = 1
 /** Si se pide un único rango, se ofrecen más alternativas de ese rango. */
 const SINGLE_RISK_PER_RISK = 3
 
-/** Mercados mutuamente excluyentes sobre el mismo partido. */
-const WINNER_MARKETS = new Set<Market>(['Gana', 'Gana o Empata'])
-
 interface PoolSelection {
   leg: ParleyLeg
   eventKey: string
-  marketKey: string
-  selectionKey: string
-  lineKey: string
 }
 
 interface Combo {
   legs: ParleyLeg[]
   totalOdds: number
   risk: RiskLevel
+}
+
+interface ScoredCombo extends Combo {
+  score: number
 }
 
 export interface GenerateDailyParleysOptions {
@@ -78,7 +99,7 @@ export interface GeneratedParleysResult {
   message: string
 }
 
-function cloneResearch(leg: ParleyLeg): ParleyLeg {
+function cloneLeg(leg: ParleyLeg): ParleyLeg {
   return {
     ...leg,
     investigacion: leg.investigacion
@@ -88,6 +109,7 @@ function cloneResearch(leg: ParleyLeg): ParleyLeg {
           promedioClave: { ...leg.investigacion.promedioClave },
         }
       : null,
+    consenso: leg.consenso ? { ...leg.consenso } : leg.consenso,
   }
 }
 
@@ -102,9 +124,29 @@ function isValidSelection(selection: ParleyLeg): boolean {
   )
 }
 
+/** Alterna mercados dentro de un deporte, con las patas en vivo primero. */
+function interleaveMarkets(legs: ParleyLeg[]): ParleyLeg[] {
+  const byMarket = new Map<Market, ParleyLeg[]>()
+  for (const leg of legs) {
+    byMarket.set(leg.market, [...(byMarket.get(leg.market) ?? []), leg])
+  }
+  const queues = [...byMarket.values()].map((list) => [
+    ...list.filter((leg) => leg.esDatoReal),
+    ...list.filter((leg) => !leg.esDatoReal),
+  ])
+
+  const ordered: ParleyLeg[] = []
+  for (let cursor = 0; ordered.length < legs.length; cursor += 1) {
+    for (const queue of queues) {
+      if (queue[cursor]) ordered.push(queue[cursor])
+    }
+  }
+  return ordered
+}
+
 /**
- * Toma una muestra equilibrada: alterna deportes para que la propuesta no
- * quede dominada por una sola liga cuando la API devuelve muchas selecciones.
+ * Toma una muestra equilibrada: alterna deportes y mercados para que las
+ * propuestas no queden dominadas por una sola liga o un solo mercado.
  */
 function buildPool(selections: ParleyLeg[]): PoolSelection[] {
   const unique = new Map<string, ParleyLeg>()
@@ -114,28 +156,20 @@ function buildPool(selections: ParleyLeg[]): PoolSelection[] {
   }
 
   const bySport = new Map<Sport, ParleyLeg[]>(
-    SPORT_ORDER.map((sport) => [sport, []]),
+    SPORT_ORDER.map((sport) => [
+      sport,
+      interleaveMarkets([...unique.values()].filter((leg) => leg.sport === sport)),
+    ]),
   )
-  for (const selection of unique.values()) {
-    bySport.get(selection.sport)?.push(selection)
-  }
 
   const pool: PoolSelection[] = []
   let cursor = 0
   while (pool.length < MAX_POOL) {
     let added = false
     for (const sport of SPORT_ORDER) {
-      const list = bySport.get(sport) ?? []
-      const next = list[cursor]
-      if (!next) continue
-      const leg = next
-      pool.push({
-        leg,
-        eventKey: normalizeText(leg.event),
-        marketKey: normalizeText(leg.market),
-        selectionKey: normalizeText(leg.selection),
-        lineKey: normalizeText(leg.line),
-      })
+      const leg = bySport.get(sport)?.[cursor]
+      if (!leg) continue
+      pool.push({ leg, eventKey: normalizeText(leg.event) })
       added = true
       if (pool.length >= MAX_POOL) break
     }
@@ -146,29 +180,19 @@ function buildPool(selections: ParleyLeg[]): PoolSelection[] {
   return pool
 }
 
-/** Dos selecciones del mismo partido no pueden contradecirse. */
-function isContradictory(a: PoolSelection, b: PoolSelection): boolean {
-  if (a.eventKey !== b.eventKey) return false
-
-  const sameMarket = a.marketKey === b.marketKey
-  if (sameMarket && (a.selectionKey !== b.selectionKey || a.lineKey !== b.lineKey)) {
-    return true
-  }
-
-  const bothWinnerMarkets =
-    WINNER_MARKETS.has(a.leg.market) && WINNER_MARKETS.has(b.leg.market)
-  return bothWinnerMarkets && a.selectionKey !== b.selectionKey
-}
-
+/** Menor puntaje = mejor propuesta. */
 function comboScore(combo: Combo): number {
   const sports = new Set(combo.legs.map((leg) => leg.sport)).size
   const markets = new Set(combo.legs.map((leg) => leg.market)).size
+  const liveShare =
+    combo.legs.filter((leg) => leg.esDatoReal).length / combo.legs.length
 
   return (
     Math.abs(Math.log(combo.totalOdds / TARGET_ODDS[combo.risk])) +
-    combo.legs.length * 0.07 -
-    sports * 0.05 -
-    markets * 0.02
+    Math.abs(combo.legs.length - TARGET_LEGS[combo.risk]) * 0.06 -
+    (sports - 1) * 0.14 -
+    (markets - 1) * 0.06 -
+    liveShare * 0.35
   )
 }
 
@@ -179,41 +203,56 @@ export function getParleySignature(parley: Pick<Parley, 'legs'>): string {
 }
 
 /**
- * Enumera combinaciones de 2 a 5 patas sin contradicciones del mismo partido.
- * El pool está acotado, así que el costo máximo es C(24, 5) ≈ 42.500 rutas.
+ * Busca combinaciones válidas con una sola pata por partido:
+ * Moderada 2–5 patas, Riesgo 3–5 y Súper riesgo 4–7.
+ * La búsqueda se poda al superar la cuota tope o al cerrar un Súper riesgo.
  */
-function findCombos(pool: PoolSelection[]): Record<RiskLevel, Combo[]> {
-  const combos: Record<RiskLevel, Combo[]> = {
+function findCombos(pool: PoolSelection[]): Record<RiskLevel, ScoredCombo[]> {
+  const combos: Record<RiskLevel, ScoredCombo[]> = {
     moderada: [],
     riesgo: [],
     super_riesgo: [],
   }
   if (pool.length < MIN_LEGS) return combos
 
-  const conflicts = pool.map((left) =>
-    pool.map((right) => isContradictory(left, right)),
-  )
   const chosen: number[] = []
+  const usedEvents = new Set<string>()
 
-  function walk(start: number) {
-    if (chosen.length >= MIN_LEGS) {
-      const legs = chosen.map((index) => pool[index].leg)
-      const totalOdds = calculateTotalOdds(legs)
-      const risk = calculateRiskLevel(totalOdds)
-      if (risk) combos[risk].push({ legs, totalOdds, risk })
+  function walk(start: number, product: number) {
+    const size = chosen.length
+    let risk: RiskLevel | null = null
+
+    if (size >= MIN_LEGS) {
+      risk = calculateRiskLevel(product)
+      if (risk && size >= LEG_BOUNDS[risk].min && size <= LEG_BOUNDS[risk].max) {
+        const legs = chosen.map((index) => pool[index].leg)
+        const combo: Combo = { legs, totalOdds: calculateTotalOdds(legs), risk }
+        combos[risk].push({ ...combo, score: comboScore(combo) })
+      }
     }
 
-    if (chosen.length >= MAX_LEGS) return
+    if (size >= MAX_LEGS || product >= SEARCH_ODDS_CAP) return
+    // Un Súper riesgo ya válido solo crecería en cuota: no se extiende más.
+    if (risk === 'super_riesgo' && size >= LEG_BOUNDS.super_riesgo.min) return
 
     for (let index = start; index < pool.length; index += 1) {
-      if (chosen.some((picked) => conflicts[picked][index])) continue
+      const { eventKey, leg } = pool[index]
+      if (usedEvents.has(eventKey)) continue
       chosen.push(index)
-      walk(index + 1)
+      usedEvents.add(eventKey)
+      walk(index + 1, product * leg.odds)
+      usedEvents.delete(eventKey)
       chosen.pop()
     }
   }
 
-  walk(0)
+  walk(0, 1)
+
+  for (const risk of GENERATOR_RISK_ORDER) {
+    combos[risk] = combos[risk]
+      .sort((left, right) => left.score - right.score)
+      .slice(0, MAX_CANDIDATES)
+  }
   return combos
 }
 
@@ -223,18 +262,32 @@ function legOverlap(a: Combo, b: Combo): number {
   return shared / Math.min(a.legs.length, b.legs.length)
 }
 
+/** Hallazgo corto por pata, indicando siempre de dónde sale el dato. */
+function legFinding(leg: ParleyLeg): string {
+  const label = `${leg.selection} (${leg.market} ${leg.line})`
+  if (leg.esDatoReal) {
+    const consensus = leg.consenso
+    return consensus
+      ? `En vivo · ${label}: prob. implícita ${formatProbability(
+          impliedProbability(leg.odds),
+        )}, ${consensus.casas} casas, dispersión ${consensus.dispersion.toFixed(1)}%.`
+      : `En vivo · ${label}: prob. implícita ${formatProbability(
+          impliedProbability(leg.odds),
+        )}.`
+  }
+  return `Respaldo · ${label}: ${
+    leg.investigacion?.conclusion ?? leg.note ?? 'sin ficha estadística.'
+  }`
+}
+
 function buildProposal(combo: Combo, index: number, title: string): Parley {
   const { risk, legs, totalOdds } = combo
   const sports = SPORT_ORDER.filter((sport) =>
     legs.some((leg) => leg.sport === sport),
   )
-  const realCount = legs.filter((leg) => leg.esDatoReal).length
-  const source =
-    realCount === legs.length
-      ? 'API deportiva'
-      : realCount === 0
-        ? 'Simulado / Respaldo'
-        : 'datos mixtos (API + respaldo)'
+  const liveCount = legs.filter((leg) => leg.esDatoReal).length
+  const fallbackCount = legs.length - liveCount
+  const probability = combinedImpliedProbability(legs)
 
   return {
     id: `generated-${Date.now().toString(36)}-${risk}-${index}-${Math.random()
@@ -242,7 +295,7 @@ function buildProposal(combo: Combo, index: number, title: string): Parley {
       .slice(2, 7)}`,
     title,
     sports,
-    legs: legs.map(cloneResearch),
+    legs: legs.map(cloneLeg),
     confidence: Math.max(35, RISK_CONFIDENCE[risk] - (legs.length - 2) * 2),
     analysis: `Propuesta automática de ${legs.length} patas con cuota ${formatOdds(
       totalOdds,
@@ -250,16 +303,12 @@ function buildProposal(combo: Combo, index: number, title: string): Parley {
       RISK_META[risk].range
     }). Combina ${sports
       .map((sport) => SPORTS_META[sport].label)
-      .join(', ')}. Origen: ${source}. Revisa cada selección antes de apostar.`,
-    research: legs
-      .slice(0, 4)
-      .map(
-        (leg) =>
-          leg.note ??
-          (leg.investigacion
-            ? `${leg.selection}: ${leg.investigacion.conclusion}`
-            : `${leg.selection} · ${leg.market} ${leg.line}`),
-      ),
+      .join(', ')} sin repetir partido. Desglose: ${liveCount} ${
+      liveCount === 1 ? 'pata' : 'patas'
+    } en vivo y ${fallbackCount} de respaldo. Probabilidad implícita combinada: ${formatProbability(
+      probability,
+    )}. Revisa cada selección antes de apostar.`,
+    research: legs.map(legFinding),
     generated: true,
     custom: true,
   }
@@ -302,17 +351,15 @@ function buildMessage(
     added.length === 1
       ? `Se agregó 1 propuesta nueva${scope}`
       : `Se agregaron ${added.length} propuestas nuevas${scope}`
-  const liveCount = added.filter((parley) =>
-    parley.legs.every((leg) => leg.esDatoReal),
-  ).length
-  const fallbackCount = added.length - liveCount
-  const sourceText =
-    fallbackCount === 0
+  const legs = added.flatMap((parley) => parley.legs)
+  const liveLegs = legs.filter((leg) => leg.esDatoReal).length
+  const fallbackLegs = legs.length - liveLegs
+  addedText +=
+    fallbackLegs === 0
       ? ' con cuotas en vivo'
-      : liveCount === 0
+      : liveLegs === 0
         ? ' con datos de respaldo'
-        : ` (${liveCount} en vivo, ${fallbackCount} de respaldo)`
-  addedText += sourceText
+        : ` (${liveLegs} patas en vivo y ${fallbackLegs} de respaldo)`
 
   if (missing.length === 0) {
     return risks.length === 1
@@ -328,8 +375,8 @@ function buildMessage(
 
 /**
  * Genera propuestas diarias a partir de las selecciones disponibles.
- * Cada parley respeta los rangos oficiales y evita patas contradictorias
- * del mismo partido. Si un rango no es alcanzable, se omite con un mensaje.
+ * Cada parley respeta los rangos oficiales, usa una sola pata por partido y
+ * puede combinar patas en vivo y de respaldo (con desglose visible).
  */
 export function generateDailyParleys({
   selections,
@@ -344,14 +391,7 @@ export function generateDailyParleys({
     sport === 'todos'
       ? selections
       : selections.filter((selection) => selection.sport === sport)
-  // Las patas en vivo y las de respaldo nunca se mezclan en una propuesta:
-  // primero se intenta con cuotas en vivo y, si un rango no sale, con respaldo.
-  const liveCombos = findCombos(
-    buildPool(scopedSelections.filter((selection) => selection.esDatoReal)),
-  )
-  const fallbackCombos = findCombos(
-    buildPool(scopedSelections.filter((selection) => !selection.esDatoReal)),
-  )
+  const combos = findCombos(buildPool(scopedSelections))
   const usedSignatures = new Set(existingParleys.map(getParleySignature))
   const usedTitles = new Set(existingParleys.map((parley) => parley.title.trim()))
   const selected: Combo[] = []
@@ -363,34 +403,28 @@ export function generateDailyParleys({
 
   for (const risk of risks) {
     let addedForRisk = 0
-    for (const source of [liveCombos, fallbackCombos]) {
-      if (addedForRisk > 0) break
-      const candidates = [...source[risk]].sort(
-        (left, right) => comboScore(left) - comboScore(right),
-      )
 
-      // Primera pasada: propuestas variadas. Segunda: si el rango quedaría vacío
-      // (pocas selecciones), se acepta solapamiento con otras propuestas.
-      for (const allowOverlap of [false, true]) {
-        if (allowOverlap && addedForRisk > 0) break
-        for (const candidate of candidates) {
-          if (addedForRisk >= limit) break
-          if (usedSignatures.has(getParleySignature(candidate))) continue
-          if (
-            !allowOverlap &&
-            selected.some((chosen) => legOverlap(chosen, candidate) >= 0.7)
-          ) {
-            continue
-          }
-
-          usedSignatures.add(getParleySignature(candidate))
-          selected.push(candidate)
-          parleys.push(
-            buildProposal(candidate, parleys.length, buildTitle(candidate, usedTitles)),
-          )
-          addedForRisk += 1
-          if (allowOverlap) break
+    // Primera pasada: propuestas variadas. Segunda: si el rango quedaría vacío
+    // (pocas selecciones), se acepta solapamiento con otras propuestas.
+    for (const allowOverlap of [false, true]) {
+      if (allowOverlap && addedForRisk > 0) break
+      for (const candidate of combos[risk]) {
+        if (addedForRisk >= limit) break
+        if (usedSignatures.has(getParleySignature(candidate))) continue
+        if (
+          !allowOverlap &&
+          selected.some((chosen) => legOverlap(chosen, candidate) >= 0.6)
+        ) {
+          continue
         }
+
+        usedSignatures.add(getParleySignature(candidate))
+        selected.push(candidate)
+        parleys.push(
+          buildProposal(candidate, parleys.length, buildTitle(candidate, usedTitles)),
+        )
+        addedForRisk += 1
+        if (allowOverlap) break
       }
     }
 
@@ -403,11 +437,7 @@ export function generateDailyParleys({
     message: buildMessage(
       parleys,
       missing,
-      risks.reduce(
-        (total, risk) =>
-          total + liveCombos[risk].length + fallbackCombos[risk].length,
-        0,
-      ),
+      risks.reduce((total, risk) => total + combos[risk].length, 0),
       risks,
       sport,
     ),
