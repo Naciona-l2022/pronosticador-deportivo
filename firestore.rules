@@ -1,0 +1,47 @@
+rules_version = '2';
+
+// Reglas de GanaPlay para la colección users.
+// Publícalas en Firebase Console → Firestore Database → Reglas (o con
+// `firebase deploy --only firestore:rules`). Sin ellas, un usuario podría
+// aprobarse a sí mismo editando su documento desde el navegador.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    // El Superadministrador se reconoce por el correo de su sesión (el mismo
+    // de VITE_SUPERADMIN_EMAIL), nunca por un campo que el usuario pueda escribir.
+    function isSuperadmin() {
+      return signedIn() && request.auth.token.email.lower() == 'josejchavez18@gmail.com';
+    }
+
+    match /users/{uid} {
+      // Cada usuario lee su propio documento; el Superadministrador, todos.
+      allow read: if signedIn() && (request.auth.uid == uid || isSuperadmin());
+
+      // Alta del propio documento: siempre 'user' / 'pending', salvo el
+      // Superadministrador, que entra como 'superadmin' / 'approved'.
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.email == request.auth.token.email.lower()
+        && (
+          (request.resource.data.role == 'user' && request.resource.data.status == 'pending')
+          || (isSuperadmin() && request.resource.data.role == 'superadmin' && request.resource.data.status == 'approved')
+        );
+
+      // Solo el Superadministrador cambia documentos (aprobar / quitar acceso).
+      // Un usuario normal no puede editar su rol ni su estado.
+      allow update: if isSuperadmin()
+        && request.resource.data.status in ['approved', 'pending', 'revoked'];
+
+      allow delete: if false;
+    }
+
+    // Todo lo demás queda cerrado.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { DailyGenerator } from './components/DailyGenerator'
 import { DataSourceNotice } from './components/DataSourceNotice'
 import { EmptyState } from './components/EmptyState'
@@ -151,7 +151,12 @@ function clearLegacyManualLocks() {
   }
 }
 
-function App() {
+interface AppProps {
+  /** Botones de cuenta (Administrar usuarios, Cerrar sesión) para la cabecera. */
+  headerActions?: ReactNode
+}
+
+function App({ headerActions }: AppProps) {
   const [filters, setFilters] = useState<ParleyFilters>(DEFAULT_FILTERS)
   const [stakeInput, setStakeInput] = useState(readStoredStake)
   const [customParleys, setCustomParleys] = useState<Parley[]>(readStoredCustomParleys)
@@ -534,6 +539,7 @@ function App() {
           onStakeChange={setStakeInput}
           resultCount={filteredParleys.length}
           totalCount={allParleys.length}
+          actions={headerActions}
         />
 
         <main className="mx-auto w-full max-w-[1400px] flex-1 px-4 pb-4 sm:px-6">

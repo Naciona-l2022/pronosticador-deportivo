@@ -11,6 +11,7 @@
     "deploy": "npm run build && npx wrangler deploy"
   },
   "dependencies": {
+    "firebase": "^13.5.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import type { ParleyFilters, SportFilter } from '../types'
 import { formatCurrency, formatInteger } from '../utils/format'
 import { RISK_FILTERS, RISK_META, SPORTS_META, SPORT_ORDER } from '../utils/parley'
@@ -11,6 +12,8 @@ interface HeaderProps {
   onStakeChange: (value: string) => void
   resultCount: number
   totalCount: number
+  /** Botones de cuenta (sesión y administración). */
+  actions?: ReactNode
 }
 
 const SPORT_OPTIONS: { id: SportFilter; label: string }[] = [
@@ -37,6 +40,7 @@ export function Header({
   onStakeChange,
   resultCount,
   totalCount,
+  actions,
 }: HeaderProps) {
   const activeStake = Number.parseFloat(stakeInput)
 
@@ -57,7 +61,7 @@ export function Header({
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center justify-end gap-2.5">
             <span className="hidden items-center gap-1.5 px-1 text-[12px] font-medium text-slate-400 md:inline-flex">
               {resultCount === totalCount
                 ? `${totalCount} parleys`
@@ -107,6 +111,8 @@ export function Header({
                 ))}
               </div>
             </div>
+
+            {actions}
           </div>
         </div>
 
