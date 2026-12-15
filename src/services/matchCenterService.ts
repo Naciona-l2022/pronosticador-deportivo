@@ -14,7 +14,7 @@
  * Todas las respuestas se guardan en sessionStorage (sin la clave de la API).
  */
 
-import type { ParleyLeg, Sport } from '../types'
+import type { Parley, ParleyLeg, Sport } from '../types'
 import {
   isSettleableLeg,
   legMatchKey,
@@ -1468,6 +1468,93 @@ export async function fetchLegStates(
     })
   }
   return { states, finals }
+}
+
+/* ------------------------------------------------------------------ */
+/* Patas guardadas por versiones antiguas (sin hora ni liga)           */
+/* ------------------------------------------------------------------ */
+
+/** Hora y liga reales recuperadas para una pata antigua (clave: parleyId|legId). */
+export interface LegBackfill {
+  inicio: string
+  ligaKey: string
+}
+
+/** Cuándo se creó un parley, a partir de su id (generated-<base36> / custom-<ms>). */
+export function parleyCreatedAt(id: string): number | null {
+  const generated = /^generated-([0-9a-z]+)-/.exec(id)
+  const value = generated ? Number.parseInt(generated[1], 36) : Number(/^custom-(\d+)$/.exec(id)?.[1])
+  // Entre 2020 y dentro de un año: descarta ids que no son marcas de tiempo.
+  return Number.isFinite(value) && value > 1_577_836_800_000 && value < Date.now() + 365 * DAY_MS
+    ? value
+    : null
+}
+
+/** Pata con cuota real guardada sin hora de inicio (versiones anteriores). */
+export function isLegacyRealLeg(leg: ParleyLeg): boolean {
+  return leg.esDatoReal && !leg.cuotaManual && !leg.inicio && parseEvent(leg.event) !== null
+}
+
+/** Margen antes de la creación del parley: el partido pudo empezar poco antes. */
+const LEGACY_LOOKBEHIND_MS = 6 * 60 * MIN
+/** Sin fecha de creación: se revisan los últimos días. */
+const LEGACY_FALLBACK_DAYS = 4
+/** Un parley se arma con partidos de la próxima semana como mucho. */
+const LEGACY_LOOKAHEAD_DAYS = 7
+
+/**
+ * Recupera la hora real de inicio (y la liga) de patas antiguas guardadas sin
+ * ella, buscando el partido en el calendario de ESPN. Solo se acepta un
+ * partido con los dos equipos y en la ventana en que se creó el parley; si no
+ * hay uno claro, la pata se deja como estaba (nunca se inventa).
+ */
+export async function resolveLegacyLegs(parleys: Parley[]): Promise<Map<string, LegBackfill>> {
+  const backfill = new Map<string, LegBackfill>()
+  const now = Date.now()
+  const todayKey = bogotaDateKey(now)
+  const lastDay = addDays(todayKey, 1)
+
+  const jobs: Promise<void>[] = []
+  for (const parley of parleys) {
+    const createdAt = parleyCreatedAt(parley.id)
+    const from = createdAt !== null ? createdAt - LEGACY_LOOKBEHIND_MS : now - LEGACY_FALLBACK_DAYS * DAY_MS
+    const until = createdAt !== null ? createdAt + LEGACY_LOOKAHEAD_DAYS * DAY_MS : now + DAY_MS
+    for (const leg of parley.legs) {
+      if (!isLegacyRealLeg(leg)) continue
+      const leagueKey = leg.ligaKey ?? inferLeagueKey(leg.competition)
+      const sides = parseEvent(leg.event)
+      if (!leagueKey || !hasLiveFeed(leagueKey) || !sides) continue
+
+      const days: string[] = []
+      for (let day = bogotaDateKey(from); day <= lastDay && day <= bogotaDateKey(until); day = addDays(day, 1)) {
+        days.push(day)
+      }
+      jobs.push(
+        (async () => {
+          const results = await Promise.all(
+            days.map((day) => fetchLiveDay(leagueKey, leg.sport, day, todayKey)),
+          )
+          const candidates = results
+            .flatMap((result) => result.games)
+            .filter((game) => {
+              const start = Date.parse(game.start)
+              return (
+                start >= from &&
+                start <= until &&
+                ((sameTeamName(game.home, sides.home) && sameTeamName(game.away, sides.away)) ||
+                  (sameTeamName(game.home, sides.away) && sameTeamName(game.away, sides.home)))
+              )
+            })
+            .sort((a, b) => Date.parse(a.start) - Date.parse(b.start))
+          // El primer partido entre ambos tras crear el parley es el apostado.
+          const game = candidates[0]
+          if (game) backfill.set(`${parley.id}|${leg.id}`, { inicio: game.start, ligaKey: leagueKey })
+        })(),
+      )
+    }
+  }
+  await Promise.all(jobs)
+  return backfill
 }
 
 export const MATCH_STATUS_LABEL: Record<MatchStatus, string> = {

@@ -15,7 +15,12 @@ import { PerformanceBar } from './components/PerformanceBar'
 import { RiskSection } from './components/RiskSection'
 import { exampleSelections as fallbackSelections } from './data/builderSelections'
 import { mockParleys } from './data/mockParleys'
-import { fetchLegStates, type LegMatchState } from './services/matchCenterService'
+import {
+  fetchLegStates,
+  isLegacyRealLeg,
+  resolveLegacyLegs,
+  type LegMatchState,
+} from './services/matchCenterService'
 import {
   loadSportsData,
   type SportsDataSnapshot,
@@ -318,6 +323,39 @@ function App() {
   }, [results])
 
   useEffect(clearLegacyManualLocks, [])
+
+  // Patas guardadas por versiones anteriores sin hora de inicio: se completa
+  // su hora y liga reales con el calendario de ESPN para poder liquidarlas.
+  // Al guardarse, el efecto de liquidación las evalúa como cualquier otra.
+  const legacyAttempt = useRef<string>('')
+  useEffect(() => {
+    const legacy = customParleys.filter((parley) => parley.legs.some(isLegacyRealLeg))
+    if (legacy.length === 0) return
+    const signature = `${settlementTick >> 2}|${legacy.map((parley) => parley.id).join(',')}`
+    if (legacyAttempt.current === signature) return
+    legacyAttempt.current = signature
+    // Sin cancelar: solo completa patas que sigan sin hora, así que aplicar
+    // un resultado tardío es seguro.
+    resolveLegacyLegs(legacy)
+      .then((backfill) => {
+        if (backfill.size === 0) return
+        setCustomParleys((current) =>
+          current.map((parley) => {
+            if (!parley.legs.some((leg) => backfill.has(`${parley.id}|${leg.id}`))) return parley
+            return {
+              ...parley,
+              legs: parley.legs.map((leg) => {
+                const found = backfill.get(`${parley.id}|${leg.id}`)
+                return found && !leg.inicio ? { ...leg, inicio: found.inicio, ligaKey: leg.ligaKey ?? found.ligaKey } : leg
+              }),
+            }
+          }),
+        )
+      })
+      .catch(() => {
+        // Sin calendario: las patas siguen pendientes y se reintenta luego.
+      })
+  }, [customParleys, settlementTick])
 
   // Valores actuales para la liquidación automática (async) sin relanzarla.
   const settlementState = useRef({ results, stake, parleys: allParleys })
