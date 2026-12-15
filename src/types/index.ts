@@ -123,6 +123,8 @@ export interface Parley {
   fecha?: string
   /** Momento de creación (ISO). */
   creadoEn?: string
+  /** Nivel asignado por la cuota total al guardar (entre tramos, el más cercano). */
+  nivel?: RiskLevel
 }
 
 /** Registro persistido del resultado de un parley. */

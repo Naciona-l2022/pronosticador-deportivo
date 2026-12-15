@@ -95,6 +95,38 @@ export function getRiskRangeGap(totalOdds: number): RiskRangeGap | null {
   }
 }
 
+/**
+ * Cómo cae la cuota respecto al tramo asignado: dentro del tramo, por debajo
+ * de su mínimo o por encima de su máximo (asignada por cercanía).
+ */
+export type RiskFit = 'en_rango' | 'por_debajo' | 'por_encima'
+
+export interface RiskAssignment {
+  level: RiskLevel
+  fit: RiskFit
+}
+
+/**
+ * Nivel de un parley según su cuota total, sin dejar ninguna cuota válida sin
+ * nivel. Los tramos oficiales no cambian (Moderada 2.00x–3.00x, Riesgo alto
+ * 5.00x–10.00x, Súper riesgo 10.00x+); fuera de ellos se asigna el más cercano:
+ * - menos de 2.00x → Moderada (por debajo, "Moderada −")
+ * - más de 3.00x y menos de 4.00x → Moderada (por encima, "Moderada +")
+ * - 4.00x a menos de 5.00x → Riesgo alto (por debajo, "Riesgo −")
+ * Devuelve null solo con cuotas inválidas.
+ */
+export function assignRiskLevel(totalOdds: number): RiskAssignment | null {
+  if (!Number.isFinite(totalOdds) || totalOdds <= 0) return null
+  const exact = calculateRiskLevel(totalOdds)
+  if (exact) return { level: exact, fit: 'en_rango' }
+  const total = roundOdds(totalOdds)
+  if (total < 2) return { level: 'moderada', fit: 'por_debajo' }
+  // Hueco 3.01x–4.99x: el tramo más cercano (empate en 4.00x → Riesgo alto).
+  return total - 3 < 5 - total
+    ? { level: 'moderada', fit: 'por_encima' }
+    : { level: 'riesgo', fit: 'por_debajo' }
+}
+
 /** Calcula cuota combinada y nivel de riesgo en una sola llamada. */
 export function calculateParley(legs: ReadonlyArray<OddsLeg>): ParleyCalculation {
   const totalOdds = calculateTotalOdds(legs)

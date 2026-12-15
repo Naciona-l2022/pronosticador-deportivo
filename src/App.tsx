@@ -31,7 +31,7 @@ import type {
   ParleyResultStatus,
 } from './types'
 import { formatCurrency } from './utils/format'
-import { countByRisk, filterParleys, groupByRisk } from './utils/parley'
+import { countByRisk, filterParleys, groupByRisk, parleyRiskAssignment } from './utils/parley'
 import { calculateParleyPayout } from './utils/parleyCalculator'
 import { evaluateParley, isSettleableLeg, type FinalScore } from './utils/parleySettlement'
 import { RefreshIcon } from './components/icons'
@@ -295,7 +295,7 @@ function App({ headerActions, uid = null }: AppProps) {
 
   // Cada parley nuevo queda fechado con el día de su jornada (hora de Colombia).
   function addCustomParley(parley: Parley) {
-    const stamped = stampParleyDate(parley)
+    const stamped = stampParley(parley)
     setCustomParleys((current) => [stamped, ...current])
     setFilters(DEFAULT_FILTERS)
     setDayView(parleyDayView(stamped, bogotaDateKey(Date.now())))
@@ -304,7 +304,7 @@ function App({ headerActions, uid = null }: AppProps) {
   function addGeneratedParleys(parleys: Parley[]) {
     if (parleys.length === 0) return
     const now = Date.now()
-    setCustomParleys((current) => [...parleys.map((parley) => stampParleyDate(parley, now)), ...current])
+    setCustomParleys((current) => [...parleys.map((parley) => stampParley(parley, now)), ...current])
   }
 
   // Al generar se consulta la fuente: la caché de sesión evita peticiones repetidas.
@@ -818,6 +818,12 @@ function App({ headerActions, uid = null }: AppProps) {
       </div>
     </div>
   )
+}
+
+/** Fecha de jornada y nivel según la cuota total, guardados con el parley. */
+function stampParley(parley: Parley, now = Date.now()): Parley {
+  const dated = stampParleyDate(parley, now)
+  return { ...dated, nivel: dated.nivel ?? parleyRiskAssignment(dated).level }
 }
 
 const DAY_VIEW_LABEL: Record<ParleyDayView, string> = {

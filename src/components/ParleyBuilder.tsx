@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Parley, ParleyLeg, Sport, SportFilter } from '../types'
 import { formatCurrency, formatOdds, formatSignedCurrency } from '../utils/format'
-import { SPORTS_META, SPORT_ORDER } from '../utils/parley'
-import { calculateParley, calculatePayout, getRiskRangeGap } from '../utils/parleyCalculator'
+import { RISK_FIT_SUFFIX, RISK_META, SPORTS_META, SPORT_ORDER, riskFitNote } from '../utils/parley'
+import { assignRiskLevel, calculateParley, calculatePayout } from '../utils/parleyCalculator'
 import { SOUTH_AMERICA_ODDS_KEYS } from '../services/matchCenterService'
 import { upcomingWindowSelections, type WindowSelection } from '../utils/selectionWindow'
 import { addDays, bogotaDateKey, formatLocalTime, formatRelativeKickoff } from '../utils/week'
@@ -97,39 +97,6 @@ function inDayWindow(selection: ParleyLeg, window: DayWindow, now = Date.now()):
   return day === (window === 'hoy' ? today : addDays(today, 1))
 }
 
-/**
- * Ajuste rápido para una cuota fuera de rango: quitar una pata (si con las
- * demás cae en un rango) o sumar una selección disponible que la lleve a uno.
- */
-interface RangeFix {
-  kind: 'remove' | 'add'
-  leg: ParleyLeg | BuilderLeg
-  total: number
-}
-
-function findRangeFix(
-  legs: BuilderLeg[],
-  total: number,
-  available: WindowSelection[],
-): RangeFix | null {
-  const level = (value: number) => calculateParley([{ odds: value }]).riskLevel
-  if (legs.length >= 3) {
-    for (const leg of legs) {
-      const next = total / parseOdds(leg.oddsInput)
-      if (level(next)) return { kind: 'remove', leg, total: next }
-    }
-  }
-  const events = new Set(legs.map((leg) => leg.event))
-  let best: RangeFix | null = null
-  for (const { selection, started } of available) {
-    if (started || events.has(selection.event) || selection.odds <= 1) continue
-    const next = total * selection.odds
-    // La menor cuota que entra en un rango: el ajuste más pequeño posible.
-    if (level(next) && (!best || next < best.total)) best = { kind: 'add', leg: selection, total: next }
-  }
-  return best
-}
-
 /** Un grupo por deporte visible, aunque esté vacío (para avisarlo). */
 function groupSelectionsBySport(available: WindowSelection[], sports: Sport[]) {
   return sports.map((sport) => ({
@@ -220,24 +187,12 @@ export function ParleyBuilder({
 
   // Patas manuales sin cuota escrita: no se calcula nada con valores inventados.
   const missingOdds = legs.filter((leg) => !isValidOddsInput(leg.oddsInput)).length
-  const risk = missingOdds > 0 ? null : calculation.riskLevel
-  const rangeGap = useMemo(
-    () =>
-      legs.length > 0 && missingOdds === 0 ? getRiskRangeGap(calculation.totalOdds) : null,
-    [legs.length, missingOdds, calculation.totalOdds],
-  )
-  // Se puede guardar con cualquier cuota válida (≥ 1.01x), también fuera de
-  // los tres rangos: el aviso es informativo y el ajuste, opcional.
-  const canAdd = legs.length >= 2 && missingOdds === 0 && calculation.totalOdds >= 1.01
-  const rangeFix = useMemo(
-    () => (rangeGap && legs.length >= 2 ? findRangeFix(legs, calculation.totalOdds, visibleSelections) : null),
-    [rangeGap, legs, calculation.totalOdds, visibleSelections],
-  )
-
-  function applyRangeFix(fix: RangeFix) {
-    if (fix.kind === 'remove') removeLeg(fix.leg.id)
-    else addSelection(fix.leg as ParleyLeg)
-  }
+  // Nivel automático según la cuota total actual: se actualiza al agregar o
+  // quitar selecciones y nunca bloquea el guardado (entre tramos, el más cercano).
+  const assignment = missingOdds > 0 || legs.length === 0 ? null : assignRiskLevel(calculation.totalOdds)
+  const risk = assignment?.level ?? null
+  const fitNote = assignment ? riskFitNote(calculation.totalOdds, assignment) : null
+  const canAdd = legs.length >= 1 && missingOdds === 0 && calculation.totalOdds >= 1.01
 
   function toggleOpen() {
     setOpen((current) => {
@@ -280,6 +235,7 @@ export function ParleyBuilder({
 
   function handleAdd() {
     if (!canAdd) return
+    const level = assignRiskLevel(calculation.totalOdds)?.level ?? 'moderada'
 
     const stamp = Date.now()
     const resolvedLegs = legs.map(({ oddsInput, ...leg }, index): ParleyLeg => ({
@@ -301,10 +257,13 @@ export function ParleyBuilder({
         }`,
       sports,
       legs: resolvedLegs,
-      confidence: risk === 'moderada' ? 78 : risk === 'riesgo' ? 64 : risk ? 48 : calculation.totalOdds < 2 ? 80 : 70,
-      analysis: `Ticket armado con ${resolvedLegs.length} selecciones y una cuota total de ${formatOdds(
-        calculation.totalOdds,
-      )}${risk ? '' : ' (fuera de los rangos oficiales, guardado tal como lo armaste)'}. ${
+      nivel: level,
+      confidence: level === 'moderada' ? 78 : level === 'riesgo' ? 64 : 48,
+      analysis: `Ticket armado con ${resolvedLegs.length} ${
+        resolvedLegs.length === 1 ? 'selección' : 'selecciones'
+      } y una cuota total de ${formatOdds(calculation.totalOdds)}: nivel ${
+        RISK_META[level].shortLabel
+      }${fitNote ? ' (tramo más cercano)' : ''}. ${
         resolvedLegs.every((leg) => leg.esDatoReal)
           ? 'Cuotas reales de la API al momento de armarlo: pueden cambiar en la casa de apuestas.'
           : 'Incluye cuotas escritas a mano: revisa cada pata antes de asumir el riesgo.'
@@ -323,13 +282,13 @@ export function ParleyBuilder({
   }
 
   const addLabel =
-    legs.length < 2
-      ? 'Elige al menos 2 selecciones'
+    legs.length === 0
+      ? 'Elige al menos 1 selección'
       : missingOdds > 0
         ? `Escribe la cuota de ${missingOdds} ${missingOdds === 1 ? 'pata' : 'patas'}`
-      : !risk
-        ? `Guardar fuera de rango · ${formatCurrency(payout.payout)}`
-        : `Agregar a la lista · ${formatCurrency(payout.payout)}`
+        : assignment
+          ? `Guardar como ${RISK_META[assignment.level].shortLabel}${RISK_FIT_SUFFIX[assignment.fit]} · ${formatCurrency(payout.payout)}`
+          : `Agregar a la lista · ${formatCurrency(payout.payout)}`
 
   return (
     <div
@@ -636,72 +595,22 @@ export function ParleyBuilder({
                     <span className="inline-flex rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300">
                       Falta cuota
                     </span>
-                  ) : risk ? (
-                    <RiskBadge level={risk} />
-                  ) : (
-                    <span className="inline-flex rounded-full border border-amber-400/30 bg-amber-400/10 px-2.5 py-1 text-[11px] font-semibold text-amber-300">
-                      Fuera de rango
-                    </span>
-                  )}
+                  ) : risk && assignment ? (
+                    <RiskBadge level={risk} fit={assignment.fit} />
+                  ) : null}
                   <p className="mt-1 text-[11px] text-slate-400">
                     {legs.length} {legs.length === 1 ? 'selección' : 'selecciones'}
                   </p>
                 </div>
               </div>
 
-              {rangeGap ? (
-                <div
-                  className="mt-2 rounded-lg border border-amber-400/25 bg-amber-400/[0.07] p-2.5"
+              {fitNote ? (
+                <p
+                  className="mt-2 rounded-lg border border-line/80 bg-white/[0.03] px-2.5 py-2 text-[11px] leading-snug break-words text-slate-300"
                   role="status"
                 >
-                  <p className="text-[11px] font-semibold text-amber-200">
-                    Fuera de rango · puedes guardarlo igual
-                  </p>
-                  {rangeGap.target === 'moderada' ? (
-                    <p className="mt-1 text-[11px] leading-snug text-amber-100/80">
-                      Faltan{' '}
-                      <span className="font-mono font-semibold text-amber-200">
-                        {formatOdds(rangeGap.missing)}
-                      </span>{' '}
-                      para entrar en Moderada (2.00x – 3.00x). Agrega otra pata o
-                      sube alguna cuota.
-                    </p>
-                  ) : (
-                    <p className="mt-1 text-[11px] leading-snug text-amber-100/80">
-                      Sobran{' '}
-                      <span className="font-mono font-semibold text-amber-200">
-                        {formatOdds(rangeGap.excess ?? 0)}
-                      </span>{' '}
-                      sobre Moderada (máx. 3.00x) y faltan{' '}
-                      <span className="font-mono font-semibold text-amber-200">
-                        {formatOdds(rangeGap.missing)}
-                      </span>{' '}
-                      para Riesgo (5.00x – 10.00x). Ajusta las cuotas para caer en
-                      uno de los dos rangos.
-                    </p>
-                  )}
-                  {rangeFix ? (
-                    <button
-                      type="button"
-                      onClick={() => applyRangeFix(rangeFix)}
-                      className="mt-2 inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-md border border-amber-300/30 bg-amber-300/10 px-2.5 py-1 text-left text-xs font-semibold text-amber-100 transition hover:bg-amber-300/20 focus-visible:ring-2 focus-visible:ring-amber-300/50 focus-visible:outline-none"
-                    >
-                      {rangeFix.kind === 'add' ? (
-                        <PlusIcon className="h-3.5 w-3.5 shrink-0" />
-                      ) : (
-                        <XIcon className="h-3.5 w-3.5 shrink-0" />
-                      )}
-                      <span className="min-w-0 break-words">
-                        Ajustar: {rangeFix.kind === 'add' ? 'agregar' : 'quitar'}{' '}
-                        {rangeFix.leg.selection} ({rangeFix.leg.event}) →{' '}
-                        <span className="font-mono">{formatOdds(rangeFix.total)}</span>
-                      </span>
-                    </button>
-                  ) : null}
-                  <p className="mt-1.5 text-[10.5px] leading-snug text-amber-100/70">
-                    O guárdalo tal como lo armaste: quedará en la sección "Fuera de rango".
-                  </p>
-                </div>
+                  {fitNote} Puedes guardarlo igual.
+                </p>
               ) : null}
 
               <div className="mt-2 grid grid-cols-3 overflow-hidden rounded-lg border border-line/80 bg-panel/50">
@@ -743,9 +652,10 @@ export function ParleyBuilder({
                 <PlusIcon className="h-3.5 w-3.5" />
                 {addLabel}
               </button>
-              {legs.length < 2 ? (
+              {legs.length === 0 ? (
                 <p className="mt-1.5 text-center text-[10.5px] text-slate-400">
-                  Agrega 2 o más selecciones y asegura una cuota total desde 2.00x.
+                  Agrega selecciones: el nivel (Moderada, Riesgo alto o Súper riesgo) se
+                  asigna solo según la cuota total.
                 </p>
               ) : null}
             </div>

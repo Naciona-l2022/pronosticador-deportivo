@@ -6,7 +6,13 @@ import {
   formatProbability,
   formatSignedCurrency,
 } from '../utils/format'
-import { SPORTS_META, RISK_GROUP_META, getParleySports } from '../utils/parley'
+import {
+  SPORTS_META,
+  RISK_META,
+  getParleySports,
+  parleyRiskAssignment,
+  riskFitNote,
+} from '../utils/parley'
 import {
   calculateParley,
   calculatePayout,
@@ -95,9 +101,11 @@ export function ParleyCard({
   onDelete,
   todayKey,
 }: ParleyCardProps) {
-  const { totalOdds, riskLevel } = calculateParley(parley.legs)
-  // Sin rango oficial el parley se muestra igual, marcado como "Fuera de rango".
-  const risk = riskLevel ?? 'fuera_de_rango'
+  const { totalOdds } = calculateParley(parley.legs)
+  // Nivel según la cuota total actual; entre tramos, el más cercano.
+  const assignment = parleyRiskAssignment(parley)
+  const risk = assignment.level
+  const fitNote = riskFitNote(totalOdds, assignment)
   const payout = calculatePayout(stake, totalOdds)
   const sports = getParleySports(parley)
   const liveLegs = parley.legs.filter((leg) => leg.esDatoReal).length
@@ -136,7 +144,7 @@ export function ParleyCard({
       className="group flex h-full flex-col overflow-hidden rounded-xl border border-line bg-panel transition-colors duration-200 hover:border-white/15"
     >
       <div
-        className={`h-0.5 w-full ${RISK_GROUP_META[risk].barClass} opacity-60`}
+        className={`h-0.5 w-full ${RISK_META[risk].barClass} opacity-60`}
         aria-hidden="true"
       />
 
@@ -162,13 +170,16 @@ export function ParleyCard({
               {source.label}
             </span>
           </div>
-          <RiskBadge level={risk} />
+          <RiskBadge level={risk} fit={assignment.fit} />
         </div>
 
         <h3 className="mt-3 text-[16px] leading-snug font-semibold text-white">
           {parley.title}
         </h3>
         <ParleyDayLine parley={parley} todayKey={todayKey} />
+        {fitNote ? (
+          <p className="mt-1 text-[11px] leading-snug break-words text-slate-400">{fitNote}</p>
+        ) : null}
 
         <div className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] items-end gap-4 border-y border-line/70 py-4">
           <div>

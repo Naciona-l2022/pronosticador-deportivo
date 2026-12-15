@@ -1,10 +1,10 @@
 import type { LegMatchState } from '../services/matchCenterService'
-import type { Parley, ParleyResultStatus } from '../types'
-import { RISK_GROUP_META, type RiskGroup } from '../utils/parley'
+import type { Parley, ParleyResultStatus, RiskLevel } from '../types'
+import { RISK_META } from '../utils/parley'
 import { ParleyCard } from './ParleyCard'
 
 interface RiskSectionProps {
-  level: RiskGroup
+  level: RiskLevel
   parleys: Parley[]
   stake: number
   results: Record<string, ParleyResultStatus>
@@ -32,7 +32,7 @@ export function RiskSection({
   idSuffix,
   todayKey,
 }: RiskSectionProps) {
-  const meta = RISK_GROUP_META[level]
+  const meta = RISK_META[level]
   const headingId = idSuffix ? `risk-${level}-${idSuffix}` : `risk-${level}`
 
   return (
