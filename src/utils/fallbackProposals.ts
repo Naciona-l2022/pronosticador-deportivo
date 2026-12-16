@@ -1,7 +1,7 @@
 import type { CenterMatch } from '../services/matchCenterService'
 import type { Market, ParleyLeg, RiskLevel, Sport } from '../types'
 import { agendaOrigin, coveredByRealOdds } from './agendaLegs'
-import { competitionTier, prioritySortKey } from './competitionPriority'
+import { agendaTierAllowed, prioritySortKey } from './competitionPriority'
 import { calculateRiskLevel, calculateTotalOdds } from './parleyCalculator'
 import { addDays, bogotaDateKey } from './week'
 
@@ -185,6 +185,6 @@ export function agendaEstimatedSelections(
   now = Date.now(),
 ): ParleyLeg[] {
   return fallbackMatches(matches, sports, now)
-    .filter((match) => competitionTier(matchLike(match)) === 0 && !coveredByRealOdds(match, real))
+    .filter((match) => agendaTierAllowed(matchLike(match)) && !coveredByRealOdds(match, real))
     .flatMap((match) => FALLBACK_ESTIMATES[match.sport].map((option) => estimatedLeg(match, option)))
 }

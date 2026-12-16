@@ -7,7 +7,7 @@ import type {
   Sport,
   SportFilter,
 } from '../types'
-import { competitionTier, PRIORITY_LABEL, prioritySortKey, type CompetitionTier } from './competitionPriority'
+import { agendaTierAllowed, competitionTier, PRIORITY_LABEL, prioritySortKey, type CompetitionTier } from './competitionPriority'
 import { formatOdds, formatProbability, normalizeText } from './format'
 import { RISK_META, SPORTS_META, SPORT_ORDER } from './parley'
 import {
@@ -565,7 +565,7 @@ export function generateDailyParleys({
     const start = Date.parse(leg.inicio)
     if (!Number.isFinite(start) || start <= now) return false
     const day = bogotaDateKey(start)
-    return (day === todayReal.todayKey || day === tomorrowKey) && competitionTier(leg) === 0
+    return (day === todayReal.todayKey || day === tomorrowKey) && agendaTierAllowed(leg)
   })
   const agendaEvents = new Set(agenda.map((leg) => normalizeText(leg.event)))
   for (const leg of todayReal.selections) agendaEvents.delete(normalizeText(leg.event))

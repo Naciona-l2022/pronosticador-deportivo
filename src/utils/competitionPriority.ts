@@ -177,3 +177,13 @@ export function prioritySortKey(leg: LegLike): number {
 export const PRIORITY_LABEL = `${PRIORITY_COMPETITIONS.slice(0, -1)
   .map((entry) => entry.label)
   .join(', ')} y ${PRIORITY_COMPETITIONS.at(-1)?.label}`
+
+/**
+ * Partidos de agenda (sin cuota de la API) que pueden entrar al generador con
+ * cuota estimada: la lista prioritaria y, en baloncesto, también las otras
+ * competiciones principales (EuroLeague), que la agenda trae junto a la NBA.
+ */
+export function agendaTierAllowed(leg: LegLike): boolean {
+  const tier = competitionTier(leg)
+  return tier === 0 || (leg.sport === 'baloncesto' && tier === 1)
+}
