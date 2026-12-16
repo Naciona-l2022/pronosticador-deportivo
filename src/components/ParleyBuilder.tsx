@@ -39,8 +39,13 @@ export interface TicketLegRef {
 
 export interface BuilderTicketRequest {
   selection: ParleyLeg
-  /** 'replace' vacía el ticket y deja solo esta selección (cambio de deporte). */
-  action: 'add' | 'remove' | 'replace'
+  /**
+   * 'replace' vacía el ticket y deja solo esta selección (cambio de deporte).
+   * 'load' reemplaza el ticket por `legs` (propuesta del modo respaldo).
+   */
+  action: 'add' | 'remove' | 'replace' | 'load'
+  /** Patas a cargar con 'load'. */
+  legs?: ParleyLeg[]
   /** Cambia en cada pedido para poder repetir la misma acción. */
   nonce: number
 }
@@ -199,7 +204,12 @@ export function ParleyBuilder({
   if (ticketRequest && ticketRequest.nonce !== handledNonce) {
     setHandledNonce(ticketRequest.nonce)
     const { selection, action } = ticketRequest
-    if (action !== 'remove' && sport !== 'todos' && selection.sport !== sport) {
+    if (action === 'load') {
+      const loaded = (ticketRequest.legs ?? [selection]).filter((leg) => sport === 'todos' || leg.sport === sport)
+      setLegs(loaded.map(toBuilderLeg))
+      setOpen(true)
+      setLastAdded(null)
+    } else if (action !== 'remove' && sport !== 'todos' && selection.sport !== sport) {
       // Con un deporte elegido, el ticket no mezcla otros deportes.
     } else if (action === 'replace') {
       setLegs([toBuilderLeg(selection)])
@@ -329,7 +339,7 @@ export function ParleyBuilder({
           : resolvedLegs.every((leg) => leg.esDatoReal)
             ? 'Cuotas reales de la API guardadas en caché (sin créditos en ese momento): confírmalas en tu casa de apuestas.'
           : resolvedLegs.some((leg) => leg.cuotaEstimada)
-            ? 'Incluye cuotas estimadas (Atajadas del Arquero) o escritas a mano, no de la API: revisa cada pata antes de asumir el riesgo.'
+            ? 'Incluye cuotas estimadas de referencia o escritas a mano, no de la API: revisa cada pata antes de asumir el riesgo.'
             : 'Incluye cuotas escritas a mano: revisa cada pata antes de asumir el riesgo.'
       }`,
       research: resolvedLegs
@@ -357,7 +367,7 @@ export function ParleyBuilder({
   return (
     <div
       id="armar-parley"
-      className="mt-6 scroll-mt-28 min-w-0 overflow-hidden rounded-2xl border card-premium"
+      className="mt-6 scroll-mt-4 min-w-0 overflow-hidden rounded-2xl border card-premium"
     >
       <button
         type="button"

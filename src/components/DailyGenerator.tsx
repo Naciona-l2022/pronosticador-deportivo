@@ -1,6 +1,10 @@
-import { useState } from 'react'
-import type { Parley, ParleyLeg, RiskFilter, SportFilter } from '../types'
-import { RISK_ORDER, RISK_META, SPORTS_META } from '../utils/parley'
+import { useMemo, useState } from 'react'
+import { useAgendaMatches } from '../hooks/useAgendaMatches'
+import type { Parley, ParleyLeg, RiskFilter, Sport, SportFilter } from '../types'
+import { buildFallbackProposals } from '../utils/fallbackProposals'
+import { formatCurrency, formatOdds } from '../utils/format'
+import { RISK_ORDER, RISK_META, SPORTS_META, SPORT_ORDER } from '../utils/parley'
+import { calculatePayout } from '../utils/parleyCalculator'
 import { generateDailyParleys, todaySelections } from '../utils/parleyGenerator'
 import { formatLongDay } from '../utils/week'
 import { PlusIcon, SparklesIcon } from './icons'
@@ -15,6 +19,10 @@ interface DailyGeneratorProps {
   /** Consulta la fuente deportiva (usa la caché si sigue vigente). */
   onRequestSelections?: () => Promise<ParleyLeg[]>
   onGenerate: (parleys: Parley[]) => void
+  /** Monto base en COP para mostrar el retorno de las propuestas de respaldo. */
+  stake?: number
+  /** Carga las patas de una propuesta de respaldo en "Armar parley". */
+  onLoadProposal?: (legs: ParleyLeg[]) => void
 }
 
 interface GeneratorMessage {
@@ -29,6 +37,8 @@ export function DailyGenerator({
   risk,
   onRequestSelections,
   onGenerate,
+  stake = 0,
+  onLoadProposal,
 }: DailyGeneratorProps) {
   const [message, setMessage] = useState<GeneratorMessage | null>(null)
   const [loading, setLoading] = useState(false)
@@ -38,6 +48,12 @@ export function DailyGenerator({
   const today = todaySelections(scoped)
   const risks = risk === 'todos' ? RISK_ORDER : [risk]
   const sportLabel = sport === 'todos' ? 'todos los deportes' : SPORTS_META[sport].label
+  // Modo respaldo: sin cuotas de ninguna API para hoy/mañana, se proponen
+  // parleys con partidos reales de la agenda y cuotas estimadas editables.
+  const fallbackMode = today.events < 2 && Boolean(onLoadProposal)
+  const sports = useMemo<Sport[]>(() => (sport === 'todos' ? SPORT_ORDER : [sport]), [sport])
+  const agenda = useAgendaMatches(sports, fallbackMode)
+  const proposals = fallbackMode ? buildFallbackProposals(agenda.matches, sports, risks) : []
 
   async function handleGenerate() {
     let latestSelections = selections
@@ -71,8 +87,9 @@ export function DailyGenerator({
 
   return (
     <section
+      id="generador-parleys"
       aria-label="Generador automático de parleys"
-      className="mt-6 min-w-0 overflow-hidden rounded-2xl border card-premium"
+      className="mt-6 scroll-mt-4 min-w-0 overflow-hidden rounded-2xl border card-premium"
     >
       <div className="flex flex-wrap items-center gap-3 p-3.5 sm:p-4">
         <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-line bg-white/[0.03] text-slate-300">
@@ -144,6 +161,76 @@ export function DailyGenerator({
           Usa los filtros de deporte y riesgo de arriba para elegir qué generar.
         </p>
       </div>
+
+      {fallbackMode ? (
+        <div className="border-t border-amber-400/15 bg-amber-400/[0.03] px-4 py-3">
+          <p className="text-[12px] font-semibold text-amber-200">
+            Modo respaldo · cuotas estimadas, no de la API
+          </p>
+          <p className="mt-0.5 text-[11px] leading-snug text-slate-400">
+            Ninguna API entregó cuotas para hoy ni mañana. Estas propuestas usan partidos reales de la
+            agenda con cuotas de referencia: cárgalas en «Armar parley», ajusta cada cuota con la de tu
+            casa y guárdalas.
+          </p>
+          {proposals.length === 0 ? (
+            <p className="mt-2 text-[11px] text-slate-500">
+              {agenda.loading
+                ? 'Cargando la agenda de hoy y mañana…'
+                : 'No hay partidos suficientes en la agenda: arma el parley a mano en «Armar parley» (Mercado libre).'}
+            </p>
+          ) : (
+            <div className="mt-2.5 grid gap-2 md:grid-cols-3">
+              {proposals.map((proposal) => {
+                const meta = RISK_META[proposal.level]
+                const payout = calculatePayout(stake, proposal.totalOdds)
+                return (
+                  <div key={proposal.level} className="min-w-0 rounded-xl border border-line bg-white/[0.02] p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${meta.badgeClass}`}
+                      >
+                        <span className={`h-1 w-1 rounded-full ${meta.dotClass}`} aria-hidden="true" />
+                        {meta.shortLabel}
+                      </span>
+                      <span className="font-mono text-[12px] font-semibold text-white" title="Cuota total estimada">
+                        {formatOdds(proposal.totalOdds)}
+                      </span>
+                    </div>
+                    <ul className="mt-2 space-y-1">
+                      {proposal.legs.map((leg) => (
+                        <li key={leg.id} className="flex items-start justify-between gap-2 text-[11px] leading-snug">
+                          <span className="min-w-0 text-slate-300">
+                            <span className="block truncate text-slate-200">{leg.event}</span>
+                            <span className="text-slate-500">
+                              {leg.market} · {leg.market === 'Goles' || leg.market === 'Ambos Marcan' ? leg.line : leg.selection}
+                            </span>
+                          </span>
+                          <span className="shrink-0 font-mono text-sky-300/90" title="Cuota estimada · editable">
+                            {formatOdds(leg.odds)} est.
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                    <p className="mt-2 text-[10.5px] text-slate-500">
+                      {payout.stake > 0
+                        ? `Retorno estimado: ${formatCurrency(payout.payout)} COP con ${formatCurrency(payout.stake)} COP`
+                        : 'Define un monto base en COP para ver el retorno'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => onLoadProposal?.(proposal.legs)}
+                      className="mt-2 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-line px-2.5 text-[11.5px] font-semibold text-slate-200 transition hover:border-white/25 hover:text-white focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none"
+                    >
+                      <PlusIcon className="h-3.5 w-3.5" />
+                      Ajustar cuotas y guardar
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      ) : null}
 
       {message ? (
         <p

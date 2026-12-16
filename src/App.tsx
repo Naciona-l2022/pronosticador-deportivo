@@ -335,6 +335,18 @@ function App({ headerActions, uid = null }: AppProps) {
     }))
   }
 
+  /** Carga una propuesta del modo respaldo (cuotas estimadas) en "Armar parley". */
+  function loadProposal(legs: ParleyLeg[]) {
+    if (legs.length === 0) return
+    setTicketRequest((current) => ({
+      selection: legs[0],
+      action: 'load',
+      legs,
+      nonce: (current?.nonce ?? 0) + 1,
+    }))
+    window.setTimeout(scrollToBuilder, 50)
+  }
+
   function scrollToParleys() {
     document.getElementById('parleys-del-dia')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
@@ -781,6 +793,8 @@ function App({ headerActions, uid = null }: AppProps) {
             risk={filters.risk}
             onRequestSelections={requestSelections}
             onGenerate={addGeneratedParleys}
+            stake={stake}
+            onLoadProposal={loadProposal}
           />
 
           <ParleyBuilder
@@ -827,7 +841,7 @@ function App({ headerActions, uid = null }: AppProps) {
             </div>
           </div>
 
-          <div id="parleys-del-dia" className="scroll-mt-28" aria-hidden="true" />
+          <div id="parleys-del-dia" className="scroll-mt-4" aria-hidden="true" />
           <DayViewTabs
             value={dayView}
             counts={{

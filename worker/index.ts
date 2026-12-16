@@ -20,6 +20,7 @@
  */
 
 import {
+  accountStatus,
   ApiSportsError,
   BOARD_TTL,
   bogotaDate,
@@ -674,6 +675,15 @@ async function handleApiSportsBoard(request: Request, url: URL, env: Env, ctx: E
         const ttl = partial ? 5 * 60 : events.length > 0 ? BOARD_TTL[sport as ApiSportsSport] : 60 * 60
         const entry: CachedBody = { status: 200, body: JSON.stringify(events), remaining: null, used: null, savedAt: now, expiresAt: now + ttl * 1000 }
         writeCache(env, ctx, key, entry)
+        recordOutcome(env, ctx, sport as ApiSportsSport, {
+          fecha: date,
+          estado: events.length > 0 ? 'con-cuotas' : 'sin-cuotas',
+          partidosConCuotas: events.length,
+          codigo: partial ? 'PARCIAL' : null,
+          http: 200,
+          mensaje: events.length > 0 ? 'ok' : 'API-Sports respondió sin cuotas para partidos por jugar de esta fecha.',
+          at: new Date(now).toISOString(),
+        })
         if (events.length > 0) writeCache(env, ctx, staleKeyName, { ...entry, expiresAt: now + STALE_TTL * 1000 })
         return entry
       } catch (error) {
@@ -685,6 +695,15 @@ async function handleApiSportsBoard(request: Request, url: URL, env: Env, ctx: E
           await setApiSportsBlock(env, ctx, code, message)
         }
         const ttl = code === 'APISPORTS_PLAN' ? BOARD_TTL[sport as ApiSportsSport] : ERROR_TTL
+        recordOutcome(env, ctx, sport as ApiSportsSport, {
+          fecha: date,
+          estado: 'error',
+          partidosConCuotas: 0,
+          codigo: code,
+          http: error instanceof ApiSportsError ? error.upstreamHttp : null,
+          mensaje: message,
+          at: new Date(now).toISOString(),
+        })
         return {
           status: apiSportsStatus(code),
           // Diagnóstico claro (sin la clave): código, texto de la API y qué hacer.
@@ -713,6 +732,59 @@ async function handleApiSportsBoard(request: Request, url: URL, env: Env, ctx: E
   return fallback(code, entry.status, message)
 }
 
+/** Último resultado de un tablero por deporte (sin secretos), para /status. */
+interface BoardOutcome {
+  fecha: string
+  estado: 'con-cuotas' | 'sin-cuotas' | 'error'
+  partidosConCuotas: number
+  codigo: string | null
+  http: number | null
+  mensaje: string
+  at: string
+}
+const boardOutcomes = new Map<string, BoardOutcome>()
+
+function recordOutcome(env: Env, ctx: ExecutionContext, sport: ApiSportsSport, outcome: BoardOutcome): void {
+  boardOutcomes.set(sport, outcome)
+  if (env.ODDS_CACHE) {
+    ctx.waitUntil(
+      env.ODDS_CACHE.put(`apisports-last:${sport}`, JSON.stringify(outcome), { expirationTtl: 3 * 24 * 60 * 60 }).catch(() => {}),
+    )
+  }
+}
+
+async function readOutcome(env: Env, sport: ApiSportsSport): Promise<BoardOutcome | null> {
+  const local = boardOutcomes.get(sport)
+  if (local) return local
+  if (!env.ODDS_CACHE) return null
+  try {
+    const stored = await env.ODDS_CACHE.get(`apisports-last:${sport}`)
+    return stored ? (JSON.parse(stored) as BoardOutcome) : null
+  } catch {
+    return null
+  }
+}
+
+/** Frase clara (sin secretos) sobre por qué API-Sports da o no da cuotas. */
+async function apiSportsSummary(env: Env): Promise<string> {
+  if (env.APISPORTS_KEY === undefined) return 'No se detectó APISPORTS_KEY en el Worker (secreto ausente).'
+  if (!env.APISPORTS_KEY.trim()) return 'APISPORTS_KEY existe pero está vacío: vuelve a crearlo con `npx wrangler secret put APISPORTS_KEY`.'
+  const block = await readApiSportsBlock(env)
+  if (block) return `API-Sports en pausa hasta ${new Date(block.until).toISOString()} (${block.code}): ${block.message}`
+  const parts: string[] = []
+  for (const sport of ['futbol', 'baloncesto'] as const) {
+    const outcome = await readOutcome(env, sport)
+    const label = sport === 'futbol' ? 'Fútbol' : 'Baloncesto'
+    if (!outcome) parts.push(`${label}: sin consultas todavía`)
+    else if (outcome.estado === 'error') parts.push(
+        `${label} (${outcome.fecha}): ${outcome.http === 200 ? 'HTTP 200 con error de la API' : outcome.http ? `error HTTP ${outcome.http}` : 'error'} (${outcome.codigo ?? 'sin código'}) · ${outcome.mensaje}`,
+      )
+    else if (outcome.estado === 'sin-cuotas') parts.push(`${label} (${outcome.fecha}): respondió sin cuotas para partidos por jugar`)
+    else parts.push(`${label} (${outcome.fecha}): ${outcome.partidosConCuotas} partidos con cuotas`)
+  }
+  return `${parts.join('. ')}. Tenis: API-Sports no lo ofrece.`
+}
+
 let lastDiagnose = 0
 const DIAGNOSE_GAP_MS = 2 * 60 * 1000
 
@@ -724,6 +796,13 @@ const DIAGNOSE_GAP_MS = 2 * 60 * 1000
  * cada 2 minutos (cuenta en el cupo diario).
  */
 async function handleApiSportsDiagnose(url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+  if (url.searchParams.get('sport') === 'tenis') {
+    return json(200, {
+      proveedor: 'API-Sports',
+      deporte: 'tenis',
+      conclusion: 'API-Sports no ofrece tenis en esta integración: el tenis solo llega por The Odds API o con cuota manual.',
+    })
+  }
   const sport: ApiSportsSport = url.searchParams.get('sport') === 'baloncesto' ? 'baloncesto' : 'futbol'
   const key = env.APISPORTS_KEY ?? ''
   const trimmed = key.trim()
@@ -745,6 +824,8 @@ async function handleApiSportsDiagnose(url: URL, env: Env, ctx: ExecutionContext
   const date = bogotaDate(now)
   const budget = dailyBudget(env, ctx)
   const steps: DiagnosticStep[] = []
+  // Estado de la cuenta (no cuenta en el cupo): plan, si está activo y peticiones del día.
+  const cuenta = await accountStatus(env, sport)
   const first = await diagnosticGet(env, sport, sport === 'futbol' ? 'fixtures' : 'games', { date, timezone: 'America/Bogota' }, budget)
   steps.push(first.step)
   let normalizados: number | null = null
@@ -763,9 +844,23 @@ async function handleApiSportsDiagnose(url: URL, env: Env, ctx: ExecutionContext
   }
 
   const failed = steps.find((step) => step.errores || (step.http !== null && step.http !== 200))
-  const conclusion = failed
+  const accountProblem = cuenta.errores
+    ? `La cuenta de API-Sports responde con error en /status: ${cuenta.errores}.`
+    : cuenta.http !== null && cuenta.http !== 200
+      ? `La cuenta de API-Sports responde HTTP ${cuenta.http} en /status.`
+      : cuenta.suscripcion?.activa === false
+        ? `La suscripción de API-Sports (${cuenta.suscripcion.plan ?? 'plan'}) para ${sport === 'futbol' ? 'fútbol' : 'baloncesto'} no está activa: actívala en el panel de API-Sports.`
+        : cuenta.http === 200 && !cuenta.suscripcion
+          ? `API-Sports no informa una suscripción para ${sport === 'futbol' ? 'API-Football' : 'API-Basketball'} con esta clave: revisa en el panel de API-Sports que esa API esté suscrita (plan gratis) y activa.`
+          : cuenta.peticiones?.limiteDia && (cuenta.peticiones.hoy ?? 0) >= cuenta.peticiones.limiteDia
+            ? `Cupo diario de API-Sports agotado (${cuenta.peticiones.hoy}/${cuenta.peticiones.limiteDia}).`
+            : null
+  const prefix = accountProblem ? `${accountProblem} ` : ''
+  const conclusion = prefix + (failed
     ? failed.tipoError === 'APISPORTS_RATE_LIMITED'
-      ? 'API-Sports limitó las consultas por minuto. Espera un minuto; la app ya espacia las consultas.'
+      ? failed.http !== null && Object.values(failed.limites).every((value) => value === null)
+        ? 'API-Sports rechazó la primera consulta por "límite por minuto" sin enviar cabeceras de cupo: suele indicar que la API de este deporte no está suscrita/activa en la cuenta o que API-Sports limita la IP de Cloudflare. Revisa el panel de API-Sports.'
+        : 'API-Sports limitó las consultas por minuto. Espera un minuto; la app ya espacia las consultas.'
       : failed.tipoError === 'APISPORTS_LIMIT'
         ? 'Se agotó el cupo diario de API-Sports: vuelve a estar disponible tras la medianoche (hora de Colombia) o con un plan mayor.'
         : failed.tipoError === 'APISPORTS_INVALID_KEY'
@@ -775,12 +870,13 @@ async function handleApiSportsDiagnose(url: URL, env: Env, ctx: ExecutionContext
             : `API-Sports respondió con un error: ${failed.errores ?? `HTTP ${failed.http}`}`
     : sport === 'futbol' && normalizados === 0
       ? 'API-Sports responde bien, pero ninguna cuota de la primera página coincide con un partido por jugar de hoy (puede que aún no publique cuotas para hoy).'
-      : 'API-Sports responde correctamente.'
+      : accountProblem ? 'Las consultas de prueba sí respondieron.' : 'API-Sports responde correctamente.')
   return json(200, {
     proveedor: 'API-Sports',
     deporte: sport,
     fecha: date,
     clave,
+    cuenta,
     consultasHoy: await usedToday(env, date),
     pasos: steps,
     partidosConCuotasNormalizados: normalizados,
@@ -838,6 +934,12 @@ async function handleOdds(request: Request, env: Env, ctx: ExecutionContext): Pr
             blocked: apiBlock
               ? { code: apiBlock.code, until: new Date(apiBlock.until).toISOString(), message: apiBlock.message }
               : null,
+            ultimoResultado: {
+              futbol: await readOutcome(env, 'futbol'),
+              baloncesto: await readOutcome(env, 'baloncesto'),
+              tenis: 'API-Sports no ofrece tenis en esta integración.',
+            },
+            diagnostico: await apiSportsSummary(env),
           }
         })(),
       },

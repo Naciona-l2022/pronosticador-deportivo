@@ -45,7 +45,7 @@ export function Header({
   const activeStake = Number.parseFloat(stakeInput)
 
   return (
-    <header className="glass relative z-40 border-b border-white/[0.08] shadow-[0_10px_30px_-18px_rgb(0_0_0_/_0.9)] lg:sticky lg:top-0">
+    <header className="glass relative z-40 border-b border-white/[0.08] shadow-[0_10px_30px_-18px_rgb(0_0_0_/_0.9)]">
       <div
         className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-gradient-to-r from-transparent via-gold/30 to-transparent"
         aria-hidden="true"

@@ -329,8 +329,8 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
                 <p className="rounded-lg border border-sky-400/20 bg-sky-400/[0.04] px-2.5 py-2 text-[10.5px] leading-snug text-slate-400">
                   Partido real. La cuota{' '}
                   <span className="font-mono text-slate-200">{formatOdds(leg.odds)}</span> es una
-                  referencia estimada (la API no entrega este mercado) que pudiste editar: no viene
-                  de una casa de apuestas ni hay estadísticas del arquero.
+                  referencia estimada (la API no entregó cuota para esta pata) que pudiste editar:
+                  no viene de una casa de apuestas ni de estadísticas.
                 </p>
               ) : leg.cuotaManual ? (
                 <p className="rounded-lg border border-amber-400/20 bg-amber-400/[0.04] px-2.5 py-2 text-[10.5px] leading-snug text-slate-400">

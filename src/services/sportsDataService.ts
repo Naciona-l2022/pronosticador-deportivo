@@ -1015,12 +1015,18 @@ async function fetchApiSportsSnapshot(): Promise<SportsDataSnapshot> {
   const legs: ParleyLeg[] = []
   const usedIds = new Set<string>()
   let firstError: string | null = null
+  let missingKey = false
+  const answered = new Set<Sport>()
   let oldestStale: string | null = null
   results.forEach((result, index) => {
     if (result.status === 'rejected') {
-      firstError ??= describeError(result.reason)
+      const reason = result.reason
+      if (reason instanceof OddsProxyError && reason.code === 'APISPORTS_MISSING_KEY') missingKey = true
+      const http = reason instanceof OddsProxyError && reason.status ? `HTTP ${reason.status} · ` : ''
+      firstError ??= `${http}${describeError(reason)}`
       return
     }
+    answered.add(jobs[index].sport)
     const { data, staleSavedAt } = result.value
     if (staleSavedAt && (oldestStale === null || staleSavedAt < oldestStale)) oldestStale = staleSavedAt
     if (!Array.isArray(data)) return
@@ -1042,9 +1048,7 @@ async function fetchApiSportsSnapshot(): Promise<SportsDataSnapshot> {
   })
 
   if (legs.length === 0) {
-    return fallbackSnapshot(
-      firstError ? `API-Sports: ${firstError}; no hay cuotas reales.` : 'API-Sports no tiene cuotas para hoy ni mañana.',
-    )
+    return fallbackSnapshot(apiSportsEmptyReason(missingKey, firstError, [...answered]))
   }
   const sports = SPORT_ORDER.filter((sport) => legs.some((selection) => selection.sport === sport))
   const { selections } = mergeWithFallback(legs)
@@ -1057,6 +1061,22 @@ async function fetchApiSportsSnapshot(): Promise<SportsDataSnapshot> {
       : `Cuotas de API-Sports para ${joinLabels(sports.map((sport) => SPORTS_META[sport].label))}.`,
   )
   return anyCached ? withCacheInfo(snapshot, oldestStale) : snapshot
+}
+
+/**
+ * Diagnóstico claro (sin secretos) cuando API-Sports no deja cuotas: clave no
+ * detectada, error HTTP/de la API con su texto, o respuesta correcta pero sin
+ * cuotas para hoy ni mañana (hora de Colombia). Tenis no lo ofrece API-Sports.
+ */
+function apiSportsEmptyReason(missingKey: boolean, error: string | null, answered: Sport[]): string {
+  if (missingKey) return 'API-Sports: el Worker no detecta la clave APISPORTS_KEY; no hay cuotas reales.'
+  const empty = answered.length > 0
+    ? `respondió sin cuotas para hoy ni mañana (hora de Colombia) en ${joinLabels(answered.map((sport) => SPORTS_META[sport].label))}`
+    : ''
+  if (error) {
+    return `API-Sports: error ${error}${empty ? `; además ${empty}` : ''}; no hay cuotas reales.`
+  }
+  return `API-Sports ${empty || 'no tiene cuotas para hoy ni mañana'} (Tenis no lo ofrece API-Sports); no hay cuotas reales.`
 }
 
 /** Motivo corto de un intento fallido, sin la cola "no hay cuotas reales". */

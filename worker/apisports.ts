@@ -46,11 +46,14 @@ export type ApiSportsCode =
 export class ApiSportsError extends Error {
   readonly code: ApiSportsCode
   readonly status: number
+  /** HTTP real que devolvió API-Sports (null si no llegó a responder). */
+  readonly upstreamHttp: number | null
 
-  constructor(code: ApiSportsCode, status: number, message: string) {
+  constructor(code: ApiSportsCode, status: number, message: string, upstreamHttp: number | null = null) {
     super(message)
     this.code = code
     this.status = status
+    this.upstreamHttp = upstreamHttp
   }
 }
 
@@ -182,17 +185,17 @@ export async function apiSportsGet(
   const remainingHeader = Number.parseInt(response.headers.get('x-ratelimit-requests-remaining') ?? '', 10)
   await budget.report(Number.isFinite(remainingHeader) ? remainingHeader : null)
 
-  if (response.status === 429) throw new ApiSportsError('APISPORTS_RATE_LIMITED', 429, 'API-Sports limitó las peticiones (429).')
+  if (response.status === 429) throw new ApiSportsError('APISPORTS_RATE_LIMITED', 429, 'API-Sports limitó las peticiones (429).', 429)
   if (response.status === 401 || response.status === 403) {
-    throw new ApiSportsError('APISPORTS_INVALID_KEY', 401, 'La clave de API-Sports no es válida.')
+    throw new ApiSportsError('APISPORTS_INVALID_KEY', 401, 'La clave de API-Sports no es válida.', response.status)
   }
-  if (!response.ok) throw new ApiSportsError('APISPORTS_UNAVAILABLE', 502, `API-Sports respondió ${response.status}.`)
+  if (!response.ok) throw new ApiSportsError('APISPORTS_UNAVAILABLE', 502, `API-Sports respondió ${response.status}.`, response.status)
 
   let payload: unknown
   try {
     payload = await response.json()
   } catch {
-    throw new ApiSportsError('APISPORTS_UNAVAILABLE', 502, 'API-Sports no devolvió un JSON válido.')
+    throw new ApiSportsError('APISPORTS_UNAVAILABLE', 502, 'API-Sports no devolvió un JSON válido.', response.status)
   }
   // API-Sports informa los errores con HTTP 200 y el campo `errors`.
   const problem = errorText(payload)
@@ -200,7 +203,7 @@ export async function apiSportsGet(
     const code = classify(problem)
     const status = code === 'APISPORTS_LIMIT' || code === 'APISPORTS_PLAN' ? 402 : code === 'APISPORTS_INVALID_KEY' ? 401 : code === 'APISPORTS_RATE_LIMITED' ? 429 : 502
     // El texto de la API nunca incluye la clave, pero por si acaso:
-    throw new ApiSportsError(code, status, problem.split(key).join('***').slice(0, 200))
+    throw new ApiSportsError(code, status, problem.split(key).join('***').slice(0, 200), response.status)
   }
   if (Number.isFinite(remainingHeader) && remainingHeader <= REMAINING_RESERVE) {
     // Cupo casi agotado: se informa; el Worker decide la pausa.
@@ -582,4 +585,53 @@ export function diagnosticFootballEvents(fixtures: unknown[], odds: unknown[]): 
     if (match && normalizeBookmakers('futbol', item.bookmakers, match).length > 0) count += 1
   }
   return count
+}
+
+export interface AccountStatus {
+  consulta: string
+  http: number | null
+  errores: string | null
+  /** Solo datos del plan: nunca nombre ni correo de la cuenta. */
+  suscripcion: { plan: string | null; activa: boolean | null; vence: string | null } | null
+  peticiones: { hoy: number | null; limiteDia: number | null } | null
+}
+
+/**
+ * GET /status de API-Sports: estado del plan y peticiones del día. Según la
+ * documentación de API-Sports no cuenta en el cupo diario, por eso no pasa por
+ * el presupuesto. Descarta los datos personales de la cuenta.
+ */
+export async function accountStatus(env: ApiSportsEnv, sport: ApiSportsSport): Promise<AccountStatus> {
+  const key = env.APISPORTS_KEY?.trim() ?? ''
+  const consulta = `GET ${HOSTS[sport]}/status`
+  let response: Response
+  try {
+    response = await fetch(`${HOSTS[sport]}/status`, { headers: { 'x-apisports-key': key, accept: 'application/json' } })
+  } catch (error) {
+    return { consulta, http: null, errores: `Sin conexión: ${String(error).slice(0, 120)}`, suscripcion: null, peticiones: null }
+  }
+  let payload: unknown = null
+  try {
+    payload = await response.json()
+  } catch {
+    // Cuerpo no JSON.
+  }
+  const problem = errorText(payload)
+  const data = isRecord(payload) && isRecord(payload.response) ? payload.response : null
+  const subscription = data && isRecord(data.subscription) ? data.subscription : null
+  const requests = data && isRecord(data.requests) ? data.requests : null
+  const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null)
+  return {
+    consulta,
+    http: response.status,
+    errores: problem ? problem.split(key || '\u0000').join('***').slice(0, 300) : null,
+    suscripcion: subscription
+      ? {
+          plan: typeof subscription.plan === 'string' ? subscription.plan : null,
+          activa: typeof subscription.active === 'boolean' ? subscription.active : null,
+          vence: typeof subscription.end === 'string' ? subscription.end : null,
+        }
+      : null,
+    peticiones: requests ? { hoy: num(requests.current), limiteDia: num(requests.limit_day) } : null,
+  }
 }
