@@ -1,5 +1,6 @@
 import type { CenterMatch } from '../services/matchCenterService'
 import type { Market, ParleyLeg, RiskLevel, Sport } from '../types'
+import { competitionTier } from './competitionPriority'
 import { calculateRiskLevel, calculateTotalOdds } from './parleyCalculator'
 import { addDays, bogotaDateKey } from './week'
 
@@ -58,6 +59,15 @@ export interface FallbackProposal {
   totalOdds: number
 }
 
+function matchTier(match: CenterMatch): number {
+  return competitionTier({
+    sport: match.sport,
+    ligaKey: match.leagueKey,
+    competition: match.leagueName,
+    event: `${match.home} vs ${match.away}`,
+  })
+}
+
 /** Partidos de hoy y mañana (hora de Colombia) que aún no empiezan, sin repetidos. */
 export function fallbackMatches(matches: CenterMatch[], sports: Sport[], now = Date.now()): CenterMatch[] {
   const today = bogotaDateKey(now)
@@ -76,7 +86,11 @@ export function fallbackMatches(matches: CenterMatch[], sports: Sport[], now = D
       seen.add(key)
       return start + MAX_MATCH_DURATION_MS[match.sport] > now
     })
-    .sort((a, b) => Date.parse(a.start) - Date.parse(b.start) || a.home.localeCompare(b.home))
+    // Competiciones y clubes principales primero; ligas menores / juveniles al final.
+    .sort(
+      (a, b) =>
+        matchTier(a) - matchTier(b) || Date.parse(a.start) - Date.parse(b.start) || a.home.localeCompare(b.home),
+    )
 }
 
 export function estimatedLeg(match: CenterMatch, option: EstimatedOption): ParleyLeg {

@@ -93,6 +93,8 @@ export interface ParleyLeg {
    * puede editar. Siempre va con cuotaManual y nunca es esDatoReal.
    */
   cuotaEstimada?: boolean
+  /** Fuente de la agenda de un partido sin cuota de la API (p. ej. 'ESPN'). */
+  origenAgenda?: string
   /**
    * Cuota real de la API, pero tomada de la copia guardada (sin créditos o
    * sin respuesta de la API): puede haber cambiado en la casa de apuestas.

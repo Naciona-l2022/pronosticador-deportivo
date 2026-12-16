@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Market, Parley, ParleyLeg, Sport, SportFilter } from '../types'
 import { formatCurrency, formatOdds, formatSignedCurrency } from '../utils/format'
+import { competitionTier } from '../utils/competitionPriority'
 import { RISK_FIT_SUFFIX, RISK_META, SPORTS_META, SPORT_ORDER, SUPPORTED_MARKETS, riskFitNote } from '../utils/parley'
 import { parseEvent } from '../utils/matches'
 import { FreeMarketPanel } from './FreeMarketPanel'
@@ -149,8 +150,11 @@ export function ParleyBuilder({
           ({ selection }) =>
             visibleSports.includes(selection.sport) && inDayWindow(selection, dayWindow),
         )
+        // Principales primero (cuota real antes que agenda) y luego por hora.
         .sort(
           (a, b) =>
+            Number(!a.selection.esDatoReal) - Number(!b.selection.esDatoReal) ||
+            competitionTier(a.selection) - competitionTier(b.selection) ||
             Date.parse(a.selection.inicio as string) - Date.parse(b.selection.inicio as string) ||
             a.selection.event.localeCompare(b.selection.event),
         ),
@@ -199,6 +203,16 @@ export function ParleyBuilder({
   const [lastAdded, setLastAdded] = useState<string | null>(null)
   const [previousSport, setPreviousSport] = useState(sport)
   const [handledNonce, setHandledNonce] = useState(ticketRequest?.nonce ?? 0)
+  // Pata sin cuota recién agregada: su casilla de cuota recibe el foco.
+  const [focusRequest, setFocusRequest] = useState<{ id: string; n: number } | null>(null)
+  const setFocusLegId = (id: string) => setFocusRequest((current) => ({ id, n: (current?.n ?? 0) + 1 }))
+
+  useEffect(() => {
+    if (!focusRequest) return
+    document
+      .querySelector<HTMLInputElement>(`[data-odds-for="${CSS.escape(focusRequest.id)}"]`)
+      ?.focus({ preventScroll: true })
+  }, [focusRequest])
 
   // Pedidos desde "Partidos del día": se aplican una sola vez por nonce.
   if (ticketRequest && ticketRequest.nonce !== handledNonce) {
@@ -221,6 +235,7 @@ export function ParleyBuilder({
           ? current
           : [...current, toBuilderLeg(selection)],
       )
+      if (!(selection.odds > 1)) setFocusLegId(selection.id)
       setOpen(true)
       setLastAdded(null)
     } else {
@@ -276,6 +291,8 @@ export function ParleyBuilder({
       if (current.some((leg) => leg.id === selection.id)) return current
       return [...current, toBuilderLeg(selection)]
     })
+    // Sin cuota de la API: el cursor va directo a su casilla de cuota.
+    if (!(selection.odds > 1)) setFocusLegId(selection.id)
   }
 
   function removeLeg(id: string) {
@@ -634,9 +651,9 @@ export function ParleyBuilder({
                                 ) : (
                                   <span
                                     className="ml-auto shrink-0 rounded border border-amber-400/25 bg-amber-400/10 px-1 py-px text-[10px] font-semibold whitespace-nowrap text-amber-200"
-                                    title="Partido real de la agenda sin cuota de la API: la escribes tú en el ticket"
+                                    title={`${selection.note ?? 'Partido real de la agenda sin cuota de la API'}: la escribes tú en el ticket`}
                                   >
-                                    Agenda · cuota editable
+                                    {selection.origenAgenda ? `Agenda ${selection.origenAgenda.replace(/ \(.*\)$/, '')}` : 'Agenda'} · cuota editable
                                   </span>
                                 )}
                               </span>
@@ -734,8 +751,10 @@ export function ParleyBuilder({
                             Cuota estimada · edítala con la de tu casa
                           </p>
                         ) : leg.cuotaManual ? (
-                          <p className="text-[10px] leading-snug text-amber-200/80">
-                            Cuota manual · escribe la de tu casa
+                          <p className="text-[10px] leading-snug text-amber-200/80" title={leg.note}>
+                            {leg.id.startsWith('centro-') && leg.note
+                              ? `${leg.note} · escribe la cuota de tu casa`
+                              : 'Cuota manual · escribe la de tu casa'}
                           </p>
                         ) : null}
                       </div>
@@ -755,6 +774,7 @@ export function ParleyBuilder({
                           onChange={(event) => updateOdds(leg.id, event.target.value)}
                           onBlur={() => normalizeOdds(leg.id)}
                           aria-label={`Cuota de ${leg.selection}`}
+                          data-odds-for={leg.id}
                           placeholder="—"
                           aria-invalid={!isValidOddsInput(leg.oddsInput)}
                           className="w-12 bg-transparent text-right font-mono text-[11px] font-semibold text-white outline-none"

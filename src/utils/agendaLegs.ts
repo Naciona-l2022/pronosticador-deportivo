@@ -19,6 +19,18 @@ const SAME_MATCH_WINDOW_MS = 18 * 60 * 60 * 1000
  * Pata de un partido real de la agenda (ESPN / calendario) sin cuota de la
  * API: la cuota la escribe el usuario en el constructor (no se inventa).
  */
+const AGENDA_SOURCE: Record<CenterMatch['source'], string> = {
+  espn: 'ESPN',
+  odds_live: 'The Odds API (marcador)',
+  odds_agenda: 'The Odds API (agenda)',
+  sportsdb: 'TheSportsDB',
+}
+
+/** "Agenda ESPN · EFL Cup · sin cuota de la API": origen visible de la pata. */
+export function agendaOrigin(match: Pick<CenterMatch, 'source' | 'leagueName'>): string {
+  return `Agenda ${AGENDA_SOURCE[match.source] ?? 'ESPN'} · ${match.leagueName} · sin cuota de la API`
+}
+
 export function agendaManualLeg(match: CenterMatch, side: 'home' | 'away'): ParleyLeg {
   const team = side === 'home' ? match.home : match.away
   return {
@@ -30,6 +42,8 @@ export function agendaManualLeg(match: CenterMatch, side: 'home' | 'away'): Parl
     line: 'ML',
     selection: team,
     odds: 0,
+    note: agendaOrigin(match),
+    origenAgenda: AGENDA_SOURCE[match.source] ?? 'ESPN',
     investigacion: null,
     inicio: match.start,
     eventoId: match.id.startsWith('odds:') ? match.id.slice(5) : undefined,
