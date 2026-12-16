@@ -17,6 +17,9 @@ export type Market =
 /** Origen visible de una selección o propuesta. */
 export type DataSourceLabel = 'API deportiva' | 'Simulado / Respaldo' | 'Cuota manual' | 'Cuota estimada'
 
+/** Proveedor de una cuota real: The Odds API (principal) o API-Sports (respaldo). */
+export type OddsProviderLabel = 'The Odds API' | 'API-Sports'
+
 /** Resultado corto de un encuentro: victoria, empate o derrota. */
 export type FormResult = 'V' | 'E' | 'D'
 
@@ -97,6 +100,8 @@ export interface ParleyLeg {
   cuotaEnCache?: boolean
   /** Cuándo se guardó esa cuota (ISO), si viene de la copia guardada. */
   cuotaGuardadaEn?: string
+  /** Proveedor de la cuota real (solo en patas de la API). */
+  proveedor?: OddsProviderLabel
   /** ID del evento en la fuente (The Odds API) para buscar su resultado final. */
   eventoId?: string
   /** Clave de la liga en la fuente (p. ej. soccer_epl) para consultar marcadores. */

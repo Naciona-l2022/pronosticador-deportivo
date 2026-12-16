@@ -5,6 +5,7 @@ import type {
   LegResearch,
   Market,
   MarketConsensus,
+  OddsProviderLabel,
   ParleyLeg,
   Sport,
 } from '../types'
@@ -17,7 +18,9 @@ import {
   currentOddsBlock,
   oddsErrorMessage,
   oddsProxyEnabled,
+  oddsProviders,
   oddsProxyGet,
+  type OddsProvider,
   type OddsProxyResult,
   oddsWindowStart,
 } from './oddsProxy'
@@ -98,6 +101,7 @@ const SPORT_GROUPS: Record<Sport, string> = {
 }
 /** Línea de goles de referencia para desempatar entre casas. */
 const REFERENCE_GOALS_LINE = 2.5
+const REFERENCE_CORNERS_LINE = 9.5
 
 /** Mercados que The Odds API entrega en su endpoint principal, por deporte. */
 const ODDS_MARKETS: Record<Sport, string> = {
@@ -588,9 +592,15 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
   const window = selectionWindow(now)
   if (start < window.from || start >= window.to) return []
   if (!Array.isArray(raw.bookmakers)) return []
+  // Partidos normalizados por el Worker desde API-Sports (respaldo).
+  const provider: OddsProviderLabel = raw.provider === 'API-Sports' ? 'API-Sports' : 'The Odds API'
 
   const h2h = new Map<string, number[]>()
   const totals = new Map<number, { over: number[]; under: number[] }>()
+  // Mercados que solo entrega API-Sports: Tiros de Esquina, Ambos Marcan y Doble oportunidad.
+  const corners = new Map<number, { over: number[]; under: number[] }>()
+  const btts = { yes: [] as number[], no: [] as number[] }
+  const doubleChance = { home: [] as number[], away: [] as number[] }
 
   for (const bookmaker of raw.bookmakers) {
     if (!isRecord(bookmaker) || !Array.isArray(bookmaker.markets)) continue
@@ -605,13 +615,20 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
 
         if (marketKey === 'h2h') {
           h2h.set(name, [...(h2h.get(name) ?? []), price])
-        } else if (marketKey === 'totals') {
+        } else if (marketKey === 'totals' || marketKey === 'corners_totals') {
           const point = asNumber(outcome.point)
           if (point === null) continue
-          const entry = totals.get(point) ?? { over: [], under: [] }
+          const target = marketKey === 'totals' ? totals : corners
+          const entry = target.get(point) ?? { over: [], under: [] }
           if (name === 'Over') entry.over.push(price)
           else if (name === 'Under') entry.under.push(price)
-          totals.set(point, entry)
+          target.set(point, entry)
+        } else if (marketKey === 'btts') {
+          if (name === 'Yes') btts.yes.push(price)
+          else if (name === 'No') btts.no.push(price)
+        } else if (marketKey === 'double_chance') {
+          if (name === 'Home/Draw') doubleChance.home.push(price)
+          else if (name === 'Draw/Away') doubleChance.away.push(price)
         }
       }
     }
@@ -656,53 +673,109 @@ function eventToSelections(sport: Sport, raw: unknown, now: number): ParleyLeg[]
     })
   }
 
-  // Goles: la línea con más casas y el lado con la cuota más baja.
-  if (sport === 'futbol') {
-    const lines = [...totals.entries()]
+  const providerNote = provider === 'API-Sports' ? ' · API-Sports' : ''
+  const booksNote = (books: number) => `Cuota mediana de ${books} ${books === 1 ? 'casa' : 'casas'}${providerNote} · ${kickoff}`
+  const leg = (
+    suffix: string,
+    market: ParleyLeg['market'],
+    line: string,
+    selection: string,
+    odds: number,
+    prices: number[],
+    medians: number[] | null,
+  ): ParleyLeg => ({
+    id: `odds-${eventId}-${suffix}`,
+    sport,
+    competition,
+    event,
+    market,
+    line,
+    selection,
+    odds,
+    note: booksNote(prices.length),
+    investigacion: null,
+    inicio: new Date(start).toISOString(),
+    eventoId: eventId,
+    ligaKey: leagueKey,
+    consenso: buildConsensus(prices, medians),
+    esDatoReal: true,
+    fuenteDato: REAL_SOURCE,
+  })
+
+  /** Línea con más casas (y más cercana a la de referencia) y el lado más probable. */
+  const bestTotal = (map: Map<number, { over: number[]; under: number[] }>, reference: number) => {
+    const best = [...map.entries()]
       .filter(([, entry]) => entry.over.length > 0 && entry.under.length > 0)
       .sort(([leftPoint, left], [rightPoint, right]) => {
         const depth =
-          Math.min(right.over.length, right.under.length) -
-          Math.min(left.over.length, left.under.length)
+          Math.min(right.over.length, right.under.length) - Math.min(left.over.length, left.under.length)
         if (depth !== 0) return depth
-        return (
-          Math.abs(leftPoint - REFERENCE_GOALS_LINE) -
-          Math.abs(rightPoint - REFERENCE_GOALS_LINE)
-        )
-      })
-    const best = lines[0]
-    if (best) {
-      const [point, entry] = best
-      const over = roundOdds(median(entry.over))
-      const under = roundOdds(median(entry.under))
-      const pickOver = over <= under
-      const odds = pickOver ? over : under
-      const prices = pickOver ? entry.over : entry.under
-      const books = prices.length
-      if (isValidOdds(odds)) {
-        selections.push({
-          id: `odds-${eventId}-goles`,
-          sport,
-          competition,
-          event,
-          market: 'Goles',
-          line: `${pickOver ? 'Más' : 'Menos'} de ${formatPoint(point)}`,
-          selection: 'Total del partido',
-          odds,
-          note: `Cuota mediana de ${books} ${books === 1 ? 'casa' : 'casas'} · ${kickoff}`,
-          investigacion: null,
-          inicio: new Date(start).toISOString(),
-          eventoId: eventId,
-          ligaKey: leagueKey,
-          consenso: buildConsensus(prices, [median(entry.over), median(entry.under)]),
-          esDatoReal: true,
-          fuenteDato: REAL_SOURCE,
-        })
-      }
+        return Math.abs(leftPoint - reference) - Math.abs(rightPoint - reference)
+      })[0]
+    if (!best) return null
+    const [point, entry] = best
+    const over = roundOdds(median(entry.over))
+    const under = roundOdds(median(entry.under))
+    const pickOver = over <= under
+    return {
+      line: `${pickOver ? 'Más' : 'Menos'} de ${formatPoint(point)}`,
+      odds: pickOver ? over : under,
+      prices: pickOver ? entry.over : entry.under,
+      medians: [median(entry.over), median(entry.under)],
     }
   }
 
-  return selections
+  if (sport === 'futbol') {
+    // Goles: la línea con más casas y el lado con la cuota más baja.
+    const goals = bestTotal(totals, REFERENCE_GOALS_LINE)
+    if (goals && isValidOdds(goals.odds)) {
+      selections.push(leg('goles', 'Goles', goals.line, 'Total del partido', goals.odds, goals.prices, goals.medians))
+    }
+
+    // Tiros de Esquina (API-Sports): misma regla, línea de referencia 9.5.
+    const cornerLine = bestTotal(corners, REFERENCE_CORNERS_LINE)
+    if (cornerLine && isValidOdds(cornerLine.odds)) {
+      selections.push(
+        leg('corners', 'Tiros de Esquina', cornerLine.line, 'Total del partido', cornerLine.odds, cornerLine.prices, cornerLine.medians),
+      )
+    }
+
+    // Ambos Marcan (API-Sports): el lado con la cuota mediana más baja.
+    if (btts.yes.length > 0 && btts.no.length > 0) {
+      const yes = roundOdds(median(btts.yes))
+      const no = roundOdds(median(btts.no))
+      const pickYes = yes <= no
+      const odds = pickYes ? yes : no
+      if (isValidOdds(odds)) {
+        selections.push(
+          leg('ambos', 'Ambos Marcan', pickYes ? 'Sí' : 'No', 'Ambos equipos', odds, pickYes ? btts.yes : btts.no, [
+            median(btts.yes),
+            median(btts.no),
+          ]),
+        )
+      }
+    }
+
+    // Gana o Empata (API-Sports): la doble oportunidad del favorito.
+    const sidesDc = [
+      { team: home, prices: doubleChance.home },
+      { team: away, prices: doubleChance.away },
+    ]
+      .filter((side) => side.prices.length > 0)
+      .map((side) => ({ ...side, odds: roundOdds(median(side.prices)) }))
+      .sort((left, right) => left.odds - right.odds)
+    const dc = sidesDc[0]
+    if (dc && isValidOdds(dc.odds)) {
+      selections.push(leg('doble', 'Gana o Empata', 'Doble oportunidad', dc.team, dc.odds, dc.prices, null))
+    }
+  }
+
+  // Origen de la cuota en cada pata (The Odds API o API-Sports).
+  return selections.map((selection) => ({
+    ...selection,
+    proveedor: provider,
+    note: selection.note && providerNote && !selection.note.includes('API-Sports') ? selection.note.replace(' · ', `${providerNote} · `) : selection.note,
+  }))
 }
 
 function leagueToSelections(sport: Sport, payload: unknown, now: number): ParleyLeg[] {
@@ -905,6 +978,153 @@ async function fetchOddsApiSnapshot(): Promise<SportsDataSnapshot> {
     remaining,
   )
   return anyCached ? withCacheInfo(snapshot, oldestStale) : snapshot
+}
+
+/* -------------------------------------------------------------------------- */
+/*                  API-Sports (respaldo) y orden de proveedores              */
+/* -------------------------------------------------------------------------- */
+
+/** API-Sports cubre Fútbol (API-Football) y Baloncesto (API-Basketball). */
+const APISPORTS_SPORTS: Sport[] = ['futbol', 'baloncesto']
+/** Partidos por deporte y día que se convierten en selecciones. */
+const MAX_APISPORTS_EVENTS = 30
+
+function settleResult(promise: Promise<OddsProxyResult>): Promise<PromiseSettledResult<OddsProxyResult>> {
+  return promise.then(
+    (value) => ({ status: 'fulfilled', value }),
+    (reason: unknown) => ({ status: 'rejected', reason }),
+  )
+}
+
+/**
+ * Cuotas de API-Sports de hoy y mañana (America/Bogota), ya normalizadas por
+ * el Worker al formato de The Odds API. El Worker cachea cada día y deporte
+ * para cuidar el cupo diario y sirve la copia guardada si se agota.
+ */
+async function fetchApiSportsSnapshot(): Promise<SportsDataSnapshot> {
+  const now = Date.now()
+  const today = bogotaDateKey(now)
+  const jobs = APISPORTS_SPORTS.flatMap((sport) => [today, addDays(today, 1)].map((date) => ({ sport, date })))
+  const results = await Promise.all(
+    jobs.map((job) => settleResult(oddsProxyGet('apisports/board', { sport: job.sport, date: job.date }))),
+  )
+
+  const legs: ParleyLeg[] = []
+  const usedIds = new Set<string>()
+  let firstError: string | null = null
+  let oldestStale: string | null = null
+  results.forEach((result, index) => {
+    if (result.status === 'rejected') {
+      firstError ??= describeError(result.reason)
+      return
+    }
+    const { data, staleSavedAt } = result.value
+    if (staleSavedAt && (oldestStale === null || staleSavedAt < oldestStale)) oldestStale = staleSavedAt
+    if (!Array.isArray(data)) return
+    const events = data
+      .filter(isRecord)
+      .sort((left, right) => Date.parse(String(left.commence_time)) - Date.parse(String(right.commence_time)))
+    let count = 0
+    for (const event of events) {
+      if (count >= MAX_APISPORTS_EVENTS) break
+      const eventLegs = eventToSelections(jobs[index].sport, event, now)
+      if (eventLegs.length === 0) continue
+      count += 1
+      for (const selection of staleSavedAt ? markCached(eventLegs, staleSavedAt) : eventLegs) {
+        if (usedIds.has(selection.id)) continue
+        usedIds.add(selection.id)
+        legs.push(selection)
+      }
+    }
+  })
+
+  if (legs.length === 0) {
+    return fallbackSnapshot(
+      firstError ? `API-Sports: ${firstError}; no hay cuotas reales.` : 'API-Sports no tiene cuotas para hoy ni mañana.',
+    )
+  }
+  const sports = SPORT_ORDER.filter((sport) => legs.some((selection) => selection.sport === sport))
+  const { selections } = mergeWithFallback(legs)
+  const anyCached = legs.some((selection) => selection.cuotaEnCache)
+  const snapshot = buildSnapshot(
+    selections,
+    legs.length,
+    anyCached
+      ? cachedOddsMotivo(oldestStale, firstError ? `API-Sports: ${firstError}` : 'API-Sports sin cupo por ahora')
+      : `Cuotas de API-Sports para ${joinLabels(sports.map((sport) => SPORTS_META[sport].label))}.`,
+  )
+  return anyCached ? withCacheInfo(snapshot, oldestStale) : snapshot
+}
+
+/** Motivo corto de un intento fallido, sin la cola "no hay cuotas reales". */
+function shortReason(snapshot: SportsDataSnapshot): string {
+  return (snapshot.motivo ?? 'sin cuotas')
+    .replace(/;?\s*no hay cuotas (reales|guardadas de hoy ni mañana)\.?$/i, '')
+    .replace(/\.$/, '')
+}
+
+/**
+ * Une el resultado elegido con las patas reales de otros intentos para los
+ * deportes que el elegido no cubre (p. ej. Tenis desde la copia de The Odds
+ * API cuando el respaldo es API-Sports, que no tiene tenis).
+ */
+function combineSnapshots(primary: SportsDataSnapshot, others: SportsDataSnapshot[], motivo: string): SportsDataSnapshot {
+  const primaryReal = primary.selections.filter((selection) => selection.esDatoReal)
+  const covered = new Set(primaryReal.map((selection) => selection.sport))
+  const ids = new Set(primaryReal.map((selection) => selection.id))
+  const extra = others
+    .flatMap((snapshot) => snapshot.selections.filter((selection) => selection.esDatoReal))
+    .filter((selection) => !covered.has(selection.sport) && !ids.has(selection.id))
+  const real = [...primaryReal, ...extra]
+  const { selections } = mergeWithFallback(real)
+  const cached = real.filter((selection) => selection.cuotaEnCache)
+  const snapshot = buildSnapshot(selections, real.length, motivo, primary.peticionesRestantes)
+  if (cached.length === 0) return snapshot
+  const oldest = cached.map((selection) => selection.cuotaGuardadaEn ?? '').filter(Boolean).sort()[0] ?? null
+  return withCacheInfo(snapshot, oldest)
+}
+
+/**
+ * Cuotas según el orden de proveedores del Worker (ODDS_PROVIDER_ORDER):
+ * por defecto The Odds API y, si se queda sin créditos o falla (401/402/429),
+ * API-Sports como respaldo automático. Se prefiere siempre una cuota vigente
+ * a una guardada; si ninguna está vigente, la mejor copia guardada.
+ */
+async function fetchProxySnapshot(): Promise<SportsDataSnapshot> {
+  const { order, apiSports } = await oddsProviders()
+  const providers = order.filter((provider) => provider !== 'apisports' || apiSports)
+  const attempts: { provider: OddsProvider; snapshot: SportsDataSnapshot }[] = []
+
+  for (const provider of providers) {
+    const snapshot = provider === 'apisports' ? await fetchApiSportsSnapshot() : await fetchOddsApiSnapshot()
+    attempts.push({ provider, snapshot })
+    if (snapshot.realCount > 0 && !snapshot.cuotasEnCache) {
+      const previous = attempts.slice(0, -1)
+      if (previous.length === 0) return snapshot
+      const reasons = previous.map(({ provider: failed, snapshot: result }) =>
+        `${failed === 'apisports' ? 'API-Sports' : 'The Odds API'}: ${shortReason(result)}`,
+      )
+      return combineSnapshots(
+        snapshot,
+        previous.map((item) => item.snapshot),
+        `${reasons.join('. ')}. Respaldo activo · ${snapshot.motivo ?? 'cuotas reales'}`,
+      )
+    }
+  }
+
+  // Ninguno vigente: la copia guardada con más selecciones, completada con las demás.
+  const withData = attempts.filter(({ snapshot }) => snapshot.realCount > 0).sort((a, b) => b.snapshot.realCount - a.snapshot.realCount)
+  const best = withData[0]
+  if (best) {
+    return combineSnapshots(
+      best.snapshot,
+      withData.slice(1).map((item) => item.snapshot),
+      best.snapshot.motivo ?? cachedOddsMotivo(best.snapshot.cacheGuardadoEn ?? null, null),
+    )
+  }
+  const last = attempts.at(-1)?.snapshot ?? fallbackSnapshot('No hay proveedores de cuotas disponibles.')
+  const motivo = attempts.map(({ provider, snapshot }) => `${provider === 'apisports' ? 'API-Sports' : 'The Odds API'}: ${shortReason(snapshot)}`).join('. ')
+  return { ...last, motivo: `${motivo}. No hay cuotas reales.` }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -1248,7 +1468,7 @@ export function loadSportsData(
   // "Actualizar" vuelve a intentar aunque hubiera un bloqueo por cuota: el
   // Worker sigue protegiendo los créditos con su propio bloqueo.
   if (options.force) clearOddsBlock()
-  const request = config.mode === 'odds-proxy' ? fetchOddsApiSnapshot() : fetchGenericSnapshot(config)
+  const request = config.mode === 'odds-proxy' ? fetchProxySnapshot() : fetchGenericSnapshot(config)
 
   pendingSnapshot = request
     .catch(() =>

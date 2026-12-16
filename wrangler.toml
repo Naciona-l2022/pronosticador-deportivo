@@ -16,6 +16,10 @@
 #   npx wrangler secret put ODDS_API_KEY_2
 #   npx wrangler secret put ODDS_API_KEY_3
 #   npx wrangler secret put ODDS_API_KEYS   (varias, separadas por comas)
+#
+# API-Sports (API-Football + API-Basketball) como proveedor de respaldo:
+#   npx wrangler secret put APISPORTS_KEY
+# Sin ese secreto, el respaldo queda apagado y no se hace ninguna consulta.
 
 name = "pronosticador-pro"
 main = "worker/index.ts"
@@ -28,6 +32,18 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 # Solo /api/* pasa primero por el Worker; lo demás se sirve directo.
 run_worker_first = ["/api/*"]
+
+[vars]
+# Orden de proveedores de cuotas: The Odds API primero y API-Sports como
+# respaldo automático. Para invertirlo: "apisports,theoddsapi".
+ODDS_PROVIDER_ORDER = "theoddsapi,apisports"
+# Tope propio de consultas diarias a API-Sports (hora de Colombia). El plan
+# gratis permite unas 100; se deja margen.
+APISPORTS_DAILY_LIMIT = "90"
+# Páginas de cuotas de fútbol por día (10 partidos cada una) y partidos de
+# baloncesto por día con cuotas (una consulta cada uno).
+APISPORTS_ODDS_PAGES = "2"
+APISPORTS_BASKETBALL_GAMES = "4"
 
 # Caché compartida persistente: respuestas de The Odds API (odds:<consulta>) y
 # bloqueo por créditos agotados, compartidos entre todas las ubicaciones.

@@ -96,6 +96,11 @@ export function clearOddsBlock(): void {
   }
 }
 
+/** Rutas de API-Sports (respaldo): sus bloqueos los maneja el Worker aparte. */
+export function isApiSportsPath(path: string): boolean {
+  return path.replace(/^\/+/, '').startsWith('apisports/')
+}
+
 /** /odds y /scores descuentan créditos; /sports y /events no. */
 export function isCostlyOddsPath(path: string): boolean {
   return /\/(odds|scores)$/.test(path)
@@ -115,6 +120,18 @@ export function oddsErrorMessage(code: string | null, status: number | null): st
       return 'La API limitó las peticiones (429): reintenta en unos segundos'
     case 'NO_CACHED_DATA':
       return 'No hay cuotas guardadas de esta consulta'
+    case 'APISPORTS_LIMIT':
+      return 'Cupo diario de API-Sports agotado'
+    case 'APISPORTS_PLAN':
+      return 'El plan de API-Sports no incluye esta consulta'
+    case 'APISPORTS_INVALID_KEY':
+      return 'La clave de API-Sports configurada en el servidor no es válida'
+    case 'APISPORTS_MISSING_KEY':
+      return 'API-Sports no está configurado (falta APISPORTS_KEY en el Worker)'
+    case 'APISPORTS_RATE_LIMITED':
+      return 'API-Sports limitó las peticiones (429)'
+    case 'APISPORTS_UNAVAILABLE':
+      return 'API-Sports no respondió'
     default:
       break
   }
@@ -157,7 +174,8 @@ export async function oddsProxyGet(
 
   // Con créditos agotados no se consulta nada que cueste; con la clave mal
   // configurada, nada en absoluto. "Solo caché" no gasta: siempre se permite.
-  const block = currentOddsBlock()
+  // Los bloqueos de The Odds API no frenan a API-Sports (otro proveedor).
+  const block = isApiSportsPath(path) || path === 'status' ? null : currentOddsBlock()
   // Sin créditos, /sports y /events siguen siendo gratis: se piden normal.
   const cacheOnly =
     Boolean(options.cacheOnly) && (isCostlyOddsPath(path) || (block !== null && block.code !== 'OUT_OF_USAGE_CREDITS'))
@@ -215,6 +233,34 @@ export async function oddsProxyGet(
   // Se gastó el último crédito: las siguientes consultas con costo se pausan.
   if (remaining !== null && remaining <= 0) setBlock('OUT_OF_USAGE_CREDITS')
   return { data, remaining, staleSavedAt: stale ? (savedAt ?? new Date().toISOString()) : null }
+}
+
+export type OddsProvider = 'theoddsapi' | 'apisports'
+
+const DEFAULT_ORDER: OddsProvider[] = ['theoddsapi', 'apisports']
+let providerOrderCache: { order: OddsProvider[]; apiSports: boolean; at: number } | null = null
+
+/**
+ * Orden de proveedores configurado en el Worker (ODDS_PROVIDER_ORDER) y si
+ * API-Sports tiene clave. /status no consulta ninguna API: no gasta cupo.
+ */
+export async function oddsProviders(): Promise<{ order: OddsProvider[]; apiSports: boolean }> {
+  if (providerOrderCache && Date.now() - providerOrderCache.at < 10 * 60 * 1000) return providerOrderCache
+  let order = DEFAULT_ORDER
+  let apiSports = true
+  try {
+    const { data } = await oddsProxyGet('status')
+    const providers = (data as { providers?: { order?: unknown; apisports?: { configured?: unknown } } }).providers
+    if (Array.isArray(providers?.order)) {
+      const parsed = providers.order.filter((item): item is OddsProvider => item === 'theoddsapi' || item === 'apisports')
+      if (parsed.length > 0) order = parsed
+    }
+    if (typeof providers?.apisports?.configured === 'boolean') apiSports = providers.apisports.configured
+  } catch {
+    // Sin /status (Worker antiguo o caído): orden por defecto.
+  }
+  providerOrderCache = { order, apiSports, at: Date.now() }
+  return providerOrderCache
 }
 
 /** ISO sin milisegundos y redondeado hacia abajo a 15 min (clave de caché estable). */

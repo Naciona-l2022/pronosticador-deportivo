@@ -177,7 +177,7 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
               title={
                 leg.esDatoReal && leg.cuotaEnCache
                   ? 'Cuota real de la API guardada en caché: puede haber cambiado en la casa de apuestas'
-                  : `Origen de la cuota: ${leg.fuenteDato}`
+                  : `Origen de la cuota: ${leg.esDatoReal && leg.proveedor ? leg.proveedor : leg.fuenteDato}`
               }
             >
               {leg.esDatoReal

@@ -617,7 +617,7 @@ export function ParleyBuilder({
                                 ) : selection.esDatoReal ? (
                                   <span
                                     className="ml-auto shrink-0 rounded border border-emerald-400/25 bg-emerald-400/10 px-1 py-px text-[10px] font-semibold whitespace-nowrap text-emerald-300"
-                                    title="Cuota real de The Odds API (mediana entre casas)"
+                                    title={`Cuota real de ${selection.proveedor ?? 'The Odds API'} (mediana entre casas)`}
                                   >
                                     Cuota real · API
                                   </span>
