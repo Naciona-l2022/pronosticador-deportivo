@@ -474,6 +474,8 @@ export function MatchCenter({
 }: MatchCenterProps) {
   // Fecha de hoy (Bogotá) fijada al montar.
   const [todayKey] = useState(() => bogotaDateKey(Date.now()))
+  // API-Sports (respaldo de cuotas) aparece en "Fuentes" solo si entregó datos.
+  const apiSportsLive = selections.some((selection) => selection.esDatoReal && selection.proveedor === 'API-Sports')
   const [open, setOpen] = useState(readOpen)
   const [chosenSport, setChosenSport] = useState<Sport>('futbol')
   const [leagueKey, setLeagueKey] = useState('all')
@@ -991,7 +993,8 @@ export function MatchCenter({
                     ) : null}
                     Actualizado {clockFormatter.format(current.updatedAt)}
                     {hasLive ? ' · en vivo cada 30 s' : ''} · Fuentes: ESPN ·{' '}
-                    {current.hasOddsKey ? 'The Odds API' : 'sin The Odds API'} · TheSportsDB
+                    {current.hasOddsKey ? 'The Odds API' : 'sin The Odds API'}
+                    {apiSportsLive ? ' · API-Sports' : ''} · TheSportsDB
                     {current.requestsRemaining !== null
                       ? ` · ${current.requestsRemaining} créditos restantes`
                       : ''}

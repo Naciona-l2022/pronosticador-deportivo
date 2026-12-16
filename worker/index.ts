@@ -24,8 +24,13 @@ import {
   BOARD_TTL,
   bogotaDate,
   buildBoard,
+  classify,
   dailyLimit,
+  diagnosticFootballEvents,
+  diagnosticGet,
   nextBogotaMidnight,
+  perMinuteLimit,
+  type DiagnosticStep,
   type ApiSportsCode,
   type ApiSportsEnv,
   type ApiSportsSport,
@@ -510,7 +515,10 @@ async function readApiSportsBlock(env: Env): Promise<ApiSportsBlock | null> {
   try {
     const raw = await env.ODDS_CACHE.get(APISPORTS_BLOCK_KEY)
     const parsed = raw ? (JSON.parse(raw) as ApiSportsBlock) : null
-    if (parsed && parsed.until > now && parsed.keyId === id) apiSportsBlock = parsed
+    // Bloqueos de versiones anteriores que tomaron el límite POR MINUTO como
+    // cupo diario: se ignoran (el límite por minuto dura un minuto).
+    const misread = parsed?.code === 'APISPORTS_LIMIT' && classify(parsed.message) === 'APISPORTS_RATE_LIMITED'
+    if (parsed && parsed.until > now && parsed.keyId === id && !misread) apiSportsBlock = parsed
   } catch {
     // KV no disponible.
   }
@@ -521,9 +529,9 @@ async function setApiSportsBlock(env: Env, ctx: ExecutionContext, code: ApiSport
   const key = env.APISPORTS_KEY?.trim()
   if (!key) return
   const now = Date.now()
-  // Cupo o plan: hasta la medianoche de Colombia. Clave o límite por minuto: un rato.
+  // Cupo diario: hasta la medianoche de Colombia. Clave o límite por minuto: un rato.
   const until =
-    code === 'APISPORTS_LIMIT' || code === 'APISPORTS_PLAN'
+    code === 'APISPORTS_LIMIT'
       ? nextBogotaMidnight(now)
       : now + (code === 'APISPORTS_RATE_LIMITED' ? RATE_LIMIT_TTL : INVALID_KEY_TTL) * 1000
   apiSportsBlock = { code, until, message, keyId: await keyId(key) }
@@ -532,37 +540,65 @@ async function setApiSportsBlock(env: Env, ctx: ExecutionContext, code: ApiSport
   ctx.waitUntil(env.ODDS_CACHE.put(APISPORTS_BLOCK_KEY, JSON.stringify(apiSportsBlock), { expirationTtl: ttl }).catch(() => {}))
 }
 
+/** Contador del día: se carga de KV una sola vez por isolate y luego se lleva en memoria. */
+const usedLoads = new Map<string, Promise<void>>()
+
 async function usedToday(env: Env, day: string): Promise<number> {
-  let used = apiSportsUsed.get(day) ?? 0
-  if (env.ODDS_CACHE) {
-    try {
-      used = Math.max(used, Number.parseInt((await env.ODDS_CACHE.get(`apisports-used:${day}`)) ?? '0', 10) || 0)
-    } catch {
-      // KV no disponible: cuenta en memoria.
-    }
+  let load = usedLoads.get(day)
+  if (!load) {
+    load = (async () => {
+      if (!env.ODDS_CACHE) return
+      try {
+        const stored = Number.parseInt((await env.ODDS_CACHE.get(`apisports-used:${day}`)) ?? '0', 10) || 0
+        apiSportsUsed.set(day, Math.max(apiSportsUsed.get(day) ?? 0, stored))
+      } catch {
+        // KV no disponible: cuenta en memoria.
+      }
+    })()
+    usedLoads.set(day, load)
   }
-  apiSportsUsed.set(day, used)
-  return used
+  await load
+  return apiSportsUsed.get(day) ?? 0
 }
 
-/** Cupo diario propio (America/Bogota), compartido en KV entre ubicaciones. */
+/** Consultas a API-Sports de a una, con una pausa corta entre ellas (sin ráfagas). */
+let apiSportsGate: Promise<void> = Promise.resolve()
+const API_SPORTS_GAP_MS = 250
+/** Momentos de las consultas del último minuto (límite por minuto del plan). */
+const apiSportsMinute: number[] = []
+
+function nextApiSportsSlot(): Promise<void> {
+  const slot = apiSportsGate.then(() => new Promise<void>((resolve) => setTimeout(resolve, API_SPORTS_GAP_MS)))
+  apiSportsGate = slot
+  return slot
+}
+
+/** Cupo propio: diario (America/Bogota, compartido en KV) y por minuto. */
 function dailyBudget(env: Env, ctx: ExecutionContext): Budget {
   return {
     async take() {
-      const day = bogotaDate(Date.now())
+      await nextApiSportsSlot()
+      const now = Date.now()
+      while (apiSportsMinute.length > 0 && now - apiSportsMinute[0] > 60_000) apiSportsMinute.shift()
+      if (apiSportsMinute.length >= perMinuteLimit(env)) return 'minute'
+      const day = bogotaDate(now)
       const used = await usedToday(env, day)
-      if (used >= dailyLimit(env)) return false
+      if (used >= dailyLimit(env)) return 'day'
+      // Se suma en memoria antes de cualquier otra espera: sin carreras.
       apiSportsUsed.set(day, used + 1)
+      apiSportsMinute.push(now)
       if (env.ODDS_CACHE) {
         ctx.waitUntil(
           env.ODDS_CACHE.put(`apisports-used:${day}`, String(used + 1), { expirationTtl: 2 * 24 * 60 * 60 }).catch(() => {}),
         )
       }
-      return true
+      return 'ok'
     },
     async report(remaining) {
+      // Cupo casi agotado según la API: pausa corta. El agotamiento real del
+      // día llega como error "requests" y ese sí bloquea hasta la medianoche.
       if (remaining !== null && remaining <= 0) {
-        await setApiSportsBlock(env, ctx, 'APISPORTS_LIMIT', 'Cupo diario de API-Sports agotado.')
+        await setApiSportsBlock(env, ctx, 'APISPORTS_RATE_LIMITED', 'API-Sports informa 0 consultas restantes.')
       }
     },
   }
@@ -633,8 +669,9 @@ async function handleApiSportsBoard(request: Request, url: URL, env: Env, ctx: E
     const build = async (): Promise<CachedBody> => {
       const now = Date.now()
       try {
-        const events = await buildBoard(env, sport as ApiSportsSport, date, dailyBudget(env, ctx))
-        const ttl = events.length > 0 ? BOARD_TTL[sport as ApiSportsSport] : 60 * 60
+        const { events, partial } = await buildBoard(env, sport as ApiSportsSport, date, dailyBudget(env, ctx))
+        // Tablero incompleto (límite por minuto): se guarda 5 min y luego se completa.
+        const ttl = partial ? 5 * 60 : events.length > 0 ? BOARD_TTL[sport as ApiSportsSport] : 60 * 60
         const entry: CachedBody = { status: 200, body: JSON.stringify(events), remaining: null, used: null, savedAt: now, expiresAt: now + ttl * 1000 }
         writeCache(env, ctx, key, entry)
         if (events.length > 0) writeCache(env, ctx, staleKeyName, { ...entry, expiresAt: now + STALE_TTL * 1000 })
@@ -642,14 +679,20 @@ async function handleApiSportsBoard(request: Request, url: URL, env: Env, ctx: E
       } catch (error) {
         const code: ApiSportsCode = error instanceof ApiSportsError ? error.code : 'APISPORTS_UNAVAILABLE'
         const message = error instanceof ApiSportsError ? error.message : 'Error al consultar API-Sports.'
-        if (code !== 'APISPORTS_UNAVAILABLE' && code !== 'APISPORTS_MISSING_KEY') await setApiSportsBlock(env, ctx, code, message)
+        // El plan sin acceso a una consulta no bloquea al otro deporte: solo se
+        // recuerda el error de este tablero unas horas para no repetirlo.
+        if (code === 'APISPORTS_LIMIT' || code === 'APISPORTS_INVALID_KEY' || code === 'APISPORTS_RATE_LIMITED') {
+          await setApiSportsBlock(env, ctx, code, message)
+        }
+        const ttl = code === 'APISPORTS_PLAN' ? BOARD_TTL[sport as ApiSportsSport] : ERROR_TTL
         return {
           status: apiSportsStatus(code),
-          body: JSON.stringify({ error_code: code, message }),
+          // Diagnóstico claro (sin la clave): código, texto de la API y qué hacer.
+          body: JSON.stringify({ error_code: code, message, provider: 'API-Sports', diagnostico: '/api/odds/apisports/diagnose?sport=' + sport }),
           remaining: null,
           used: null,
           savedAt: now,
-          expiresAt: now + ERROR_TTL * 1000,
+          expiresAt: now + ttl * 1000,
         }
       }
     }
@@ -668,6 +711,81 @@ async function handleApiSportsBoard(request: Request, url: URL, env: Env, ctx: E
     }
   })()
   return fallback(code, entry.status, message)
+}
+
+let lastDiagnose = 0
+const DIAGNOSE_GAP_MS = 2 * 60 * 1000
+
+/**
+ * GET /api/odds/apisports/diagnose?sport=futbol|baloncesto
+ * Hace 2 consultas reales a API-Sports (partidos del día y sus cuotas) y
+ * devuelve exactamente lo que respondió: HTTP, errores, límites, resultados y
+ * una muestra de la forma de los datos. Nunca incluye la clave. Máximo una vez
+ * cada 2 minutos (cuenta en el cupo diario).
+ */
+async function handleApiSportsDiagnose(url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const sport: ApiSportsSport = url.searchParams.get('sport') === 'baloncesto' ? 'baloncesto' : 'futbol'
+  const key = env.APISPORTS_KEY ?? ''
+  const trimmed = key.trim()
+  const clave = {
+    configurada: trimmed.length > 0,
+    longitud: trimmed.length,
+    conEspaciosOComillas: key !== trimmed || /^["']|["']$/.test(trimmed),
+    id: trimmed ? await keyId(trimmed) : null,
+  }
+  if (!trimmed) {
+    return json(200, { proveedor: 'API-Sports', clave, conclusion: 'El Worker no recibe APISPORTS_KEY: crea el secreto con `npx wrangler secret put APISPORTS_KEY` y vuelve a publicar.' })
+  }
+  const now = Date.now()
+  if (now - lastDiagnose < DIAGNOSE_GAP_MS) {
+    return json(429, { proveedor: 'API-Sports', conclusion: 'Diagnóstico ya ejecutado hace menos de 2 minutos; espera un momento.' })
+  }
+  lastDiagnose = now
+
+  const date = bogotaDate(now)
+  const budget = dailyBudget(env, ctx)
+  const steps: DiagnosticStep[] = []
+  const first = await diagnosticGet(env, sport, sport === 'futbol' ? 'fixtures' : 'games', { date, timezone: 'America/Bogota' }, budget)
+  steps.push(first.step)
+  let normalizados: number | null = null
+  if (!first.step.errores && first.step.http === 200) {
+    if (sport === 'futbol') {
+      const odds = await diagnosticGet(env, sport, 'odds', { date, timezone: 'America/Bogota', page: '1' }, budget)
+      steps.push(odds.step)
+      normalizados = diagnosticFootballEvents(first.response, odds.response)
+    } else {
+      const game = first.response.find((item) => typeof item === 'object' && item !== null && 'id' in item) as { id?: unknown } | undefined
+      if (game?.id !== undefined) {
+        const odds = await diagnosticGet(env, sport, 'odds', { game: String(game.id) }, budget)
+        steps.push(odds.step)
+      }
+    }
+  }
+
+  const failed = steps.find((step) => step.errores || (step.http !== null && step.http !== 200))
+  const conclusion = failed
+    ? failed.tipoError === 'APISPORTS_RATE_LIMITED'
+      ? 'API-Sports limitó las consultas por minuto. Espera un minuto; la app ya espacia las consultas.'
+      : failed.tipoError === 'APISPORTS_LIMIT'
+        ? 'Se agotó el cupo diario de API-Sports: vuelve a estar disponible tras la medianoche (hora de Colombia) o con un plan mayor.'
+        : failed.tipoError === 'APISPORTS_INVALID_KEY'
+          ? 'API-Sports no acepta la clave: revisa APISPORTS_KEY (sin comillas ni espacios) y que la cuenta esté activa.'
+          : failed.tipoError === 'APISPORTS_PLAN'
+            ? 'El plan de API-Sports no da acceso a esta consulta (p. ej. temporada actual o cuotas en plan gratis).'
+            : `API-Sports respondió con un error: ${failed.errores ?? `HTTP ${failed.http}`}`
+    : sport === 'futbol' && normalizados === 0
+      ? 'API-Sports responde bien, pero ninguna cuota de la primera página coincide con un partido por jugar de hoy (puede que aún no publique cuotas para hoy).'
+      : 'API-Sports responde correctamente.'
+  return json(200, {
+    proveedor: 'API-Sports',
+    deporte: sport,
+    fecha: date,
+    clave,
+    consultasHoy: await usedToday(env, date),
+    pasos: steps,
+    partidosConCuotasNormalizados: normalizados,
+    conclusion,
+  })
 }
 
 async function handleOdds(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -694,6 +812,11 @@ async function handleOdds(request: Request, env: Env, ctx: ExecutionContext): Pr
     )
     return json(200, {
       configured: keys.length > 0,
+      // Sin valores: solo si el Worker recibe cada secreto (vacío = creado sin contenido).
+      secrets: {
+        ODDS_API_KEY: env.ODDS_API_KEY === undefined ? 'ausente' : env.ODDS_API_KEY.trim() ? 'ok' : 'vacío',
+        APISPORTS_KEY: env.APISPORTS_KEY === undefined ? 'ausente' : env.APISPORTS_KEY.trim() ? 'ok' : 'vacío',
+      },
       keys: slots,
       blocked:
         keys.length > 0 && block
@@ -711,7 +834,10 @@ async function handleOdds(request: Request, env: Env, ctx: ExecutionContext): Pr
             sports: ['futbol', 'baloncesto'],
             usedToday: await usedToday(env, bogotaDate(Date.now())),
             dailyLimit: dailyLimit(env),
-            blocked: apiBlock ? { code: apiBlock.code, until: new Date(apiBlock.until).toISOString() } : null,
+            perMinute: perMinuteLimit(env),
+            blocked: apiBlock
+              ? { code: apiBlock.code, until: new Date(apiBlock.until).toISOString(), message: apiBlock.message }
+              : null,
           }
         })(),
       },
@@ -719,6 +845,7 @@ async function handleOdds(request: Request, env: Env, ctx: ExecutionContext): Pr
   }
 
   if (path === 'apisports/board') return handleApiSportsBoard(request, url, env, ctx)
+  if (path === 'apisports/diagnose') return handleApiSportsDiagnose(url, env, ctx)
 
   const route = ROUTES.find((item) => item.pattern.test(path))
   if (!route) return errorResponse(404, 'ROUTE_NOT_ALLOWED', 'Ruta no permitida.')

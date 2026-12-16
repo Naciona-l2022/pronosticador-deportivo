@@ -1005,9 +1005,12 @@ async function fetchApiSportsSnapshot(): Promise<SportsDataSnapshot> {
   const now = Date.now()
   const today = bogotaDateKey(now)
   const jobs = APISPORTS_SPORTS.flatMap((sport) => [today, addDays(today, 1)].map((date) => ({ sport, date })))
-  const results = await Promise.all(
-    jobs.map((job) => settleResult(oddsProxyGet('apisports/board', { sport: job.sport, date: job.date }))),
-  )
+  // De a uno (fútbol hoy, fútbol mañana, baloncesto…): sin ráfagas que
+  // superen el límite por minuto del plan de API-Sports.
+  const results: PromiseSettledResult<OddsProxyResult>[] = []
+  for (const job of jobs) {
+    results.push(await settleResult(oddsProxyGet('apisports/board', { sport: job.sport, date: job.date })))
+  }
 
   const legs: ParleyLeg[] = []
   const usedIds = new Set<string>()

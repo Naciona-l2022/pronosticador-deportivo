@@ -29,6 +29,8 @@ export interface ApiSportsEnv {
   APISPORTS_ODDS_PAGES?: string
   /** Partidos de baloncesto por día a los que se piden cuotas. Por defecto 4. */
   APISPORTS_BASKETBALL_GAMES?: string
+  /** Consultas por minuto que se permiten hacia API-Sports. Por defecto 8. */
+  APISPORTS_PER_MINUTE?: string
 }
 
 export type ApiSportsSport = 'futbol' | 'baloncesto'
@@ -124,12 +126,18 @@ function errorText(payload: unknown): string | null {
   return null
 }
 
-function classify(message: string): ApiSportsCode {
+/**
+ * Tipo de error de API-Sports. Primero por la clave del campo `errors`
+ * (rateLimit, requests, token, plan) y luego por el texto. El límite POR
+ * MINUTO se revisa antes que el diario: su texto también dice "limit of
+ * requests" y no debe bloquear el día entero.
+ */
+export function classify(message: string): ApiSportsCode {
   const lower = message.toLowerCase()
-  if (/request.*(limit|reached)|limit.*(day|request)|quota/.test(lower)) return 'APISPORTS_LIMIT'
-  if (/too many|per minute|rate/.test(lower)) return 'APISPORTS_RATE_LIMITED'
-  if (/token|api ?key|application key|access|not subscribed|account/.test(lower)) return 'APISPORTS_INVALID_KEY'
-  if (/plan|subscription|upgrade/.test(lower)) return 'APISPORTS_PLAN'
+  if (/^ratelimit\b|rate ?limit|per minute|too many requests/.test(lower)) return 'APISPORTS_RATE_LIMITED'
+  if (/^requests\b|request limit|limit for the day|per day|daily|quota/.test(lower)) return 'APISPORTS_LIMIT'
+  if (/^token\b|application key|api ?key|not subscribed|suspended|account/.test(lower)) return 'APISPORTS_INVALID_KEY'
+  if (/^plan\b|plan|subscription|upgrade|season/.test(lower)) return 'APISPORTS_PLAN'
   return 'APISPORTS_UNAVAILABLE'
 }
 
@@ -138,8 +146,11 @@ function classify(message: string): ApiSportsCode {
 /* ------------------------------------------------------------------ */
 
 export interface Budget {
-  /** Reserva una consulta del cupo del día; false si ya no queda. */
-  take(): Promise<boolean>
+  /**
+   * Reserva una consulta: 'ok', 'day' si se acabó el cupo propio del día o
+   * 'minute' si ya se hicieron las consultas permitidas en el último minuto.
+   */
+  take(): Promise<'ok' | 'day' | 'minute'>
   /** Informa lo que la API dice que queda hoy. */
   report(remaining: number | null): Promise<void>
 }
@@ -153,8 +164,10 @@ export async function apiSportsGet(
 ): Promise<unknown[]> {
   const key = env.APISPORTS_KEY?.trim()
   if (!key) throw new ApiSportsError('APISPORTS_MISSING_KEY', 503, 'Falta el secreto APISPORTS_KEY en el Worker.')
-  if (!(await budget.take())) {
-    throw new ApiSportsError('APISPORTS_LIMIT', 402, 'Cupo diario de API-Sports agotado.')
+  const slot = await budget.take()
+  if (slot === 'day') throw new ApiSportsError('APISPORTS_LIMIT', 402, 'Cupo diario propio de API-Sports agotado (APISPORTS_DAILY_LIMIT).')
+  if (slot === 'minute') {
+    throw new ApiSportsError('APISPORTS_RATE_LIMITED', 429, 'Pausa de un minuto para no superar el límite por minuto de API-Sports.')
   }
 
   const url = new URL(`${HOSTS[sport]}/${path}`)
@@ -190,7 +203,8 @@ export async function apiSportsGet(
     throw new ApiSportsError(code, status, problem.split(key).join('***').slice(0, 200))
   }
   if (Number.isFinite(remainingHeader) && remainingHeader <= REMAINING_RESERVE) {
-    await budget.report(0)
+    // Cupo casi agotado: se informa; el Worker decide la pausa.
+    await budget.report(remainingHeader)
   }
   return isRecord(payload) && Array.isArray(payload.response) ? payload.response : []
 }
@@ -323,7 +337,13 @@ function positiveInt(value: string | undefined, fallback: number, max: number): 
 }
 
 /** Fútbol: partidos del día + hasta N páginas de cuotas, unidos por id. */
-async function footballBoard(env: ApiSportsEnv, date: string, budget: Budget): Promise<NormalizedEvent[]> {
+export interface Board {
+  events: NormalizedEvent[]
+  /** true si faltó alguna consulta (p. ej. límite por minuto): se guarda poco tiempo. */
+  partial: boolean
+}
+
+async function footballBoard(env: ApiSportsEnv, date: string, budget: Budget): Promise<Board> {
   const fixtures = await apiSportsGet(env, 'futbol', 'fixtures', { date, timezone: TIMEZONE }, budget)
   const matches = new Map<string, MatchInfo>()
   for (const item of fixtures) {
@@ -338,8 +358,9 @@ async function footballBoard(env: ApiSportsEnv, date: string, budget: Budget): P
     if (!id || start === null || !home || !away) continue
     matches.set(id, { id: `apisports-f-${id}`, start, home, away, competition: competitionName(item.league, null) })
   }
-  if (matches.size === 0) return []
+  if (matches.size === 0) return { events: [], partial: false }
 
+  let partial = false
   const maxPages = positiveInt(env.APISPORTS_ODDS_PAGES, 2, 10)
   const events: NormalizedEvent[] = []
   for (let page = 1; page <= maxPages; page++) {
@@ -348,7 +369,10 @@ async function footballBoard(env: ApiSportsEnv, date: string, budget: Budget): P
       items = await apiSportsGet(env, 'futbol', 'odds', { date, timezone: TIMEZONE, page: String(page) }, budget)
     } catch (error) {
       // Una página que falla no tumba las anteriores.
-      if (page > 1 && events.length > 0) break
+      if (page > 1 && events.length > 0) {
+        partial = true
+        break
+      }
       throw error
     }
     for (const item of items) {
@@ -360,13 +384,13 @@ async function footballBoard(env: ApiSportsEnv, date: string, budget: Budget): P
     }
     if (items.length < 10) break // última página
   }
-  return events
+  return { events, partial }
 }
 
 const BASKETBALL_PRIORITY = [/\bnba\b/i, /euroleague/i, /\bacb\b|liga endesa/i, /\bncaa\b/i, /eurocup/i]
 
 /** Baloncesto: partidos del día y cuotas de los más relevantes (una consulta por partido). */
-async function basketballBoard(env: ApiSportsEnv, date: string, budget: Budget): Promise<NormalizedEvent[]> {
+async function basketballBoard(env: ApiSportsEnv, date: string, budget: Budget): Promise<Board> {
   const games = await apiSportsGet(env, 'baloncesto', 'games', { date, timezone: TIMEZONE }, budget)
   const matches: MatchInfo[] = []
   for (const item of games) {
@@ -389,15 +413,22 @@ async function basketballBoard(env: ApiSportsEnv, date: string, budget: Budget):
     .slice(0, positiveInt(env.APISPORTS_BASKETBALL_GAMES, 4, 12))
 
   const events: NormalizedEvent[] = []
+  let partial = false
   for (const match of chosen) {
     let items: unknown[]
     try {
       items = await apiSportsGet(env, 'baloncesto', 'odds', { game: match.id.replace('apisports-b-', '') }, budget)
     } catch (error) {
-      if (error instanceof ApiSportsError && (error.code === 'APISPORTS_LIMIT' || error.code === 'APISPORTS_INVALID_KEY')) {
-        if (events.length > 0) break
+      const code = error instanceof ApiSportsError ? error.code : 'APISPORTS_UNAVAILABLE'
+      if (code === 'APISPORTS_LIMIT' || code === 'APISPORTS_INVALID_KEY' || code === 'APISPORTS_RATE_LIMITED') {
+        // Lo ya conseguido sirve; el resto se completa en la próxima consulta.
+        if (events.length > 0 || code === 'APISPORTS_RATE_LIMITED') {
+          partial = true
+          break
+        }
         throw error
       }
+      partial = true
       continue
     }
     for (const item of items) {
@@ -406,7 +437,7 @@ async function basketballBoard(env: ApiSportsEnv, date: string, budget: Budget):
       if (bookmakers.length > 0) events.push(toEvent(match, bookmakers))
     }
   }
-  return events
+  return { events, partial }
 }
 
 export function buildBoard(
@@ -414,10 +445,141 @@ export function buildBoard(
   sport: ApiSportsSport,
   date: string,
   budget: Budget,
-): Promise<NormalizedEvent[]> {
+): Promise<Board> {
   return sport === 'futbol' ? footballBoard(env, date, budget) : basketballBoard(env, date, budget)
 }
 
 export function dailyLimit(env: ApiSportsEnv): number {
   return positiveInt(env.APISPORTS_DAILY_LIMIT, 90, 100_000)
+}
+
+export function perMinuteLimit(env: ApiSportsEnv): number {
+  return positiveInt(env.APISPORTS_PER_MINUTE, 8, 1000)
+}
+
+/* ------------------------------------------------------------------ */
+/* Diagnóstico (sin la clave)                                          */
+/* ------------------------------------------------------------------ */
+
+export interface DiagnosticStep {
+  consulta: string
+  http: number | null
+  limites: Record<string, string | null>
+  errores: string | null
+  tipoError: ApiSportsCode | null
+  resultados: number | null
+  paginas: unknown
+  muestra: unknown
+}
+
+/** Consulta cruda a API-Sports para el diagnóstico: nunca lanza ni incluye la clave. */
+export async function diagnosticGet(
+  env: ApiSportsEnv,
+  sport: ApiSportsSport,
+  path: string,
+  params: Record<string, string>,
+  budget: Budget,
+): Promise<{ step: DiagnosticStep; response: unknown[] }> {
+  const key = env.APISPORTS_KEY?.trim() ?? ''
+  const consulta = `GET ${HOSTS[sport]}/${path}?${new URLSearchParams(params).toString()}`
+  const empty: DiagnosticStep = { consulta, http: null, limites: {}, errores: null, tipoError: null, resultados: null, paginas: null, muestra: null }
+  const slot = await budget.take()
+  if (slot !== 'ok') {
+    return {
+      step: { ...empty, errores: slot === 'day' ? 'Cupo diario propio agotado (APISPORTS_DAILY_LIMIT).' : 'Pausa por límite por minuto propio (APISPORTS_PER_MINUTE).', tipoError: slot === 'day' ? 'APISPORTS_LIMIT' : 'APISPORTS_RATE_LIMITED' },
+      response: [],
+    }
+  }
+  let response: Response
+  try {
+    const url = new URL(`${HOSTS[sport]}/${path}`)
+    for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value)
+    response = await fetch(url.toString(), { headers: { 'x-apisports-key': key, accept: 'application/json' } })
+  } catch (error) {
+    return { step: { ...empty, errores: `Sin conexión: ${String(error).slice(0, 120)}`, tipoError: 'APISPORTS_UNAVAILABLE' }, response: [] }
+  }
+  const header = (name: string) => response.headers.get(name)
+  const limites = {
+    'x-ratelimit-requests-limit (día)': header('x-ratelimit-requests-limit'),
+    'x-ratelimit-requests-remaining (día)': header('x-ratelimit-requests-remaining'),
+    'X-RateLimit-Limit (minuto)': header('X-RateLimit-Limit'),
+    'X-RateLimit-Remaining (minuto)': header('X-RateLimit-Remaining'),
+  }
+  let payload: unknown = null
+  try {
+    payload = await response.json()
+  } catch {
+    // Cuerpo no JSON: queda en null.
+  }
+  const problem = errorText(payload)
+  const list = isRecord(payload) && Array.isArray(payload.response) ? payload.response : []
+  return {
+    step: {
+      consulta,
+      http: response.status,
+      limites,
+      errores: problem ? problem.split(key || '\u0000').join('***').slice(0, 300) : null,
+      tipoError: problem ? classify(problem) : response.status === 429 ? 'APISPORTS_RATE_LIMITED' : null,
+      resultados: isRecord(payload) && typeof payload.results === 'number' ? payload.results : list.length,
+      paginas: isRecord(payload) ? (payload.paging ?? null) : null,
+      muestra: summarize(path, list[0]),
+    },
+    response: list,
+  }
+}
+
+/** Resumen corto del primer elemento (para ver la forma real de la respuesta). */
+function summarize(path: string, item: unknown): unknown {
+  if (!isRecord(item)) return null
+  if (path === 'odds') {
+    const bookmakers = Array.isArray(item.bookmakers) ? item.bookmakers.filter(isRecord) : []
+    const first = bookmakers[0]
+    const bets = first && Array.isArray(first.bets) ? first.bets.filter(isRecord) : []
+    return {
+      campos: Object.keys(item),
+      fixture: isRecord(item.fixture) ? { id: item.fixture.id, date: item.fixture.date } : undefined,
+      game: isRecord(item.game) ? { id: item.game.id } : undefined,
+      casas: bookmakers.length,
+      primeraCasa: first ? text(first.name) : null,
+      apuestas: bets.slice(0, 12).map((bet) => ({
+        id: bet.id,
+        nombre: bet.name,
+        valores: Array.isArray(bet.values) ? bet.values.slice(0, 4) : null,
+      })),
+    }
+  }
+  const fixture = isRecord(item.fixture) ? item.fixture : item
+  const teams = isRecord(item.teams) ? item.teams : {}
+  return {
+    campos: Object.keys(item),
+    id: fixture.id,
+    fecha: fixture.date,
+    timestamp: fixture.timestamp,
+    estado: isRecord(fixture.status) ? fixture.status.short : null,
+    liga: isRecord(item.league) ? item.league.name : null,
+    local: isRecord(teams.home) ? teams.home.name : null,
+    visitante: isRecord(teams.away) ? teams.away.name : null,
+  }
+}
+
+/** Normaliza el resultado del diagnóstico de fútbol (para contar cuántos partidos saldrían). */
+export function diagnosticFootballEvents(fixtures: unknown[], odds: unknown[]): number {
+  const matches = new Map<string, MatchInfo>()
+  for (const item of fixtures) {
+    if (!isRecord(item) || !isRecord(item.fixture) || !isRecord(item.teams)) continue
+    const status = isRecord(item.fixture.status) ? text(item.fixture.status.short) : null
+    if (status && !NOT_STARTED.has(status)) continue
+    const id = text(item.fixture.id)
+    const start = startOf(item.fixture.timestamp, item.fixture.date)
+    const home = isRecord(item.teams.home) ? text(item.teams.home.name) : null
+    const away = isRecord(item.teams.away) ? text(item.teams.away.name) : null
+    if (id && start !== null && home && away) matches.set(id, { id, start, home, away, competition: '' })
+  }
+  let count = 0
+  for (const item of odds) {
+    if (!isRecord(item) || !isRecord(item.fixture)) continue
+    const match = matches.get(text(item.fixture.id) ?? '')
+    if (match && normalizeBookmakers('futbol', item.bookmakers, match).length > 0) count += 1
+  }
+  return count
 }

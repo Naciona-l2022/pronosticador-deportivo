@@ -44,6 +44,9 @@ APISPORTS_DAILY_LIMIT = "90"
 # baloncesto por día con cuotas (una consulta cada uno).
 APISPORTS_ODDS_PAGES = "2"
 APISPORTS_BASKETBALL_GAMES = "4"
+# Consultas por minuto hacia API-Sports (el plan limita por minuto; se deja
+# margen). Súbelo si /api/odds/apisports/diagnose muestra un límite mayor.
+APISPORTS_PER_MINUTE = "8"
 
 # Caché compartida persistente: respuestas de The Odds API (odds:<consulta>) y
 # bloqueo por créditos agotados, compartidos entre todas las ubicaciones.

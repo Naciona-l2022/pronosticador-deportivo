@@ -141,6 +141,15 @@ export function oddsErrorMessage(code: string | null, status: number | null): st
   return status ? `La API respondió ${status}` : 'No fue posible conectar con la API de cuotas'
 }
 
+function parseErrorMessage(body: string): string | null {
+  try {
+    const parsed = JSON.parse(body) as { message?: unknown }
+    return typeof parsed.message === 'string' ? parsed.message.slice(0, 160) : null
+  } catch {
+    return null
+  }
+}
+
 function parseErrorCode(body: string): string | null {
   try {
     const parsed = JSON.parse(body) as { error_code?: unknown }
@@ -210,8 +219,13 @@ export async function oddsProxyGet(
 
   if (!response.ok) {
     const code = isJson ? parseErrorCode(body) : null
-    if (code === 'OUT_OF_USAGE_CREDITS' || code === 'INVALID_KEY' || code === 'MISSING_KEY') setBlock(code)
-    throw new OddsProxyError(oddsErrorMessage(code, response.status), response.status, code)
+    if (!isApiSportsPath(path) && (code === 'OUT_OF_USAGE_CREDITS' || code === 'INVALID_KEY' || code === 'MISSING_KEY')) {
+      setBlock(code)
+    }
+    // API-Sports: se agrega el texto exacto que devolvió (diagnóstico, nunca trae la clave).
+    const detail = isApiSportsPath(path) && isJson ? parseErrorMessage(body) : null
+    const base = oddsErrorMessage(code, response.status)
+    throw new OddsProxyError(detail && detail !== base ? `${base} (${detail})` : base, response.status, code)
   }
   if (!isJson) {
     throw new OddsProxyError(oddsErrorMessage('PROXY_UNAVAILABLE', null), response.status, 'PROXY_UNAVAILABLE')
