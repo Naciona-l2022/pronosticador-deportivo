@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useAgendaMatches } from '../hooks/useAgendaMatches'
 import type { Parley, ParleyLeg, RiskFilter, Sport, SportFilter } from '../types'
-import { buildFallbackProposals } from '../utils/fallbackProposals'
+import { agendaEstimatedSelections, buildFallbackProposals } from '../utils/fallbackProposals'
 import { formatCurrency, formatOdds } from '../utils/format'
 import { RISK_ORDER, RISK_META, SPORTS_META, SPORT_ORDER } from '../utils/parley'
 import { calculatePayout } from '../utils/parleyCalculator'
@@ -48,11 +48,15 @@ export function DailyGenerator({
   const today = todaySelections(scoped)
   const risks = risk === 'todos' ? RISK_ORDER : [risk]
   const sportLabel = sport === 'todos' ? 'todos los deportes' : SPORTS_META[sport].label
-  // Modo respaldo: sin cuotas de ninguna API para hoy/mañana, se proponen
-  // parleys con partidos reales de la agenda y cuotas estimadas editables.
-  const fallbackMode = today.events < 2 && Boolean(onLoadProposal)
   const sports = useMemo<Sport[]>(() => (sport === 'todos' ? SPORT_ORDER : [sport]), [sport])
-  const agenda = useAgendaMatches(sports, fallbackMode)
+  // Agenda real (ESPN / calendario) de hoy y mañana: los partidos de la lista
+  // prioritaria sin cuota de la API entran al generador con cuota estimada.
+  const agenda = useAgendaMatches(sports, true)
+  const agendaLegs = agendaEstimatedSelections(agenda.matches, selections, sports)
+  const agendaEvents = new Set(agendaLegs.map((leg) => leg.event)).size
+  // Modo respaldo: ni cuotas de la API ni partidos prioritarios de agenda
+  // suficientes; se proponen parleys con cualquier partido de la agenda.
+  const fallbackMode = today.events + agendaEvents < 2 && Boolean(onLoadProposal)
   const proposals = fallbackMode ? buildFallbackProposals(agenda.matches, sports, risks) : []
 
   async function handleGenerate() {
@@ -73,6 +77,7 @@ export function DailyGenerator({
       existingParleys,
       sport,
       risk,
+      agendaSelections: agendaEstimatedSelections(agenda.matches, latestSelections, sports),
     })
     if (result.parleys.length > 0) {
       onGenerate(result.parleys)
@@ -108,7 +113,14 @@ export function DailyGenerator({
               {today.selections.length === 1
                 ? '1 selección'
                 : `${today.selections.length} selecciones`}
-            </span>{' '}
+            </span>
+            {agendaEvents > 0 ? (
+              <span className="text-sky-300/90">
+                {' '}
+                + {agendaEvents === 1 ? '1 partido prioritario' : `${agendaEvents} partidos prioritarios`} de
+                agenda con cuota estimada · editable
+              </span>
+            ) : null}{' '}
             de {sportLabel} para{' '}
             {risks.map((level) => RISK_META[level].shortLabel).join(', ')}. Una pata por
             partido{sport === 'todos' ? '; combina los deportes disponibles' : `; solo ${sportLabel}`}.
@@ -134,7 +146,7 @@ export function DailyGenerator({
           <PlusIcon className="h-3.5 w-3.5" />
           {loading
             ? 'Consultando cuotas…'
-            : today.events < 2
+            : today.events + agendaEvents < 2
               ? 'Buscar partidos de hoy y mañana'
               : sport === 'todos'
                 ? 'Generar parleys'

@@ -1,6 +1,7 @@
 import type { CenterMatch } from '../services/matchCenterService'
 import type { Market, ParleyLeg, RiskLevel, Sport } from '../types'
-import { prioritySortKey } from './competitionPriority'
+import { agendaOrigin, coveredByRealOdds } from './agendaLegs'
+import { competitionTier, prioritySortKey } from './competitionPriority'
 import { calculateRiskLevel, calculateTotalOdds } from './parleyCalculator'
 import { addDays, bogotaDateKey } from './week'
 
@@ -59,6 +60,15 @@ export interface FallbackProposal {
   totalOdds: number
 }
 
+function matchLike(match: CenterMatch) {
+  return {
+    sport: match.sport,
+    ligaKey: match.leagueKey,
+    competition: match.leagueName,
+    event: `${match.home} vs ${match.away}`,
+  }
+}
+
 function matchTier(match: CenterMatch): number {
   return prioritySortKey({
     sport: match.sport,
@@ -104,7 +114,7 @@ export function estimatedLeg(match: CenterMatch, option: EstimatedOption): Parle
     line: option.line,
     selection,
     odds: option.odds,
-    note: 'Cuota estimada de referencia · no es de la API: ajústala con la de tu casa',
+    note: `${agendaOrigin(match)} · cuota estimada editable (referencia, no de la API)`,
     investigacion: null,
     inicio: match.start,
     eventoId: match.id.startsWith('odds:') ? match.id.slice(5) : undefined,
@@ -158,4 +168,23 @@ export function buildFallbackProposals(
   return levels
     .map((level, index) => buildLevel(level, pool, (index * 3) % pool.length))
     .filter((proposal): proposal is FallbackProposal => proposal !== null)
+}
+
+/**
+ * Partidos de agenda (hoy y mañana, sin empezar) de la lista prioritaria
+ * (LaLiga, Premier League, Bundesliga, Serie A, Liga BetPlay, Copa Colombia,
+ * Copa del Rey, EFL Cup, Copa de Italia, NBA) que NO tienen cuota real de la
+ * API: entran al generador con cuotas estimadas editables (una opción por
+ * mercado; el generador usa una sola pata por partido). Nunca se marcan como
+ * cuota real.
+ */
+export function agendaEstimatedSelections(
+  matches: CenterMatch[],
+  real: ParleyLeg[],
+  sports: Sport[],
+  now = Date.now(),
+): ParleyLeg[] {
+  return fallbackMatches(matches, sports, now)
+    .filter((match) => competitionTier(matchLike(match)) === 0 && !coveredByRealOdds(match, real))
+    .flatMap((match) => FALLBACK_ESTIMATES[match.sport].map((option) => estimatedLeg(match, option)))
 }

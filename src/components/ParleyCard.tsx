@@ -41,6 +41,8 @@ interface ParleyCardProps {
   todayKey: string
   /** Elimina el parley (y su resultado) de la cuenta. */
   onDelete?: () => void
+  /** Ajusta la cuota de una pata estimada o manual (solo parleys pendientes). */
+  onLegOddsChange?: (legId: string, odds: number) => void
 }
 
 /** Botón "Eliminar" con confirmación en línea (sin diálogos del navegador). */
@@ -102,6 +104,7 @@ export function ParleyCard({
   onResultChange,
   onDelete,
   todayKey,
+  onLegOddsChange,
 }: ParleyCardProps) {
   const { totalOdds } = calculateParley(parley.legs)
   // Nivel según la cuota total actual; entre tramos, el más cercano.
@@ -112,6 +115,8 @@ export function ParleyCard({
   const sports = getParleySports(parley)
   const liveLegs = parley.legs.filter((leg) => leg.esDatoReal).length
   const manualLegs = parley.legs.filter((leg) => !leg.esDatoReal && leg.cuotaManual).length
+  const estimatedLegs = parley.legs.filter((leg) => !leg.esDatoReal && leg.cuotaManual && leg.cuotaEstimada).length
+  const typedLegs = manualLegs - estimatedLegs
   const fallbackLegs = parley.legs.length - liveLegs - manualLegs
   const probability = combinedImpliedProbability(parley.legs)
   const source =
@@ -121,6 +126,12 @@ export function ParleyCard({
           title: 'Todas las cuotas vienen de la API deportiva',
           className: 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300',
         }
+      : estimatedLegs === parley.legs.length
+        ? {
+            label: 'Cuota estimada · editable',
+            title: 'Partidos reales de la agenda sin cuota de la API: cuotas estimadas que puedes ajustar',
+            className: 'border-sky-400/30 bg-sky-400/10 text-sky-300',
+          }
       : manualLegs === parley.legs.length
         ? {
             label: 'Cuota manual',
@@ -205,10 +216,16 @@ export function ParleyCard({
               <span className="text-emerald-300">{liveLegs} cuota real</span>
               <span className="text-slate-500"> · </span>
               <span className="text-slate-300">{fallbackLegs} respaldo</span>
-              {manualLegs > 0 ? (
+              {estimatedLegs > 0 ? (
                 <>
                   <span className="text-slate-500"> · </span>
-                  <span className="text-amber-200">{manualLegs} manual</span>
+                  <span className="text-sky-300">{estimatedLegs} estimada</span>
+                </>
+              ) : null}
+              {typedLegs > 0 ? (
+                <>
+                  <span className="text-slate-500"> · </span>
+                  <span className="text-amber-200">{typedLegs} manual</span>
                 </>
               ) : null}
             </p>
@@ -334,6 +351,11 @@ export function ParleyCard({
                 leg={leg}
                 index={index}
                 matchState={legStates.get(legMatchKey(leg) ?? '') ?? null}
+                onOddsChange={
+                  onLegOddsChange && resultStatus === 'pendiente'
+                    ? (odds) => onLegOddsChange(leg.id, odds)
+                    : undefined
+                }
               />
             ))}
           </ul>

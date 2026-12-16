@@ -108,6 +108,11 @@ export interface GenerateDailyParleysOptions {
   risk?: RiskFilter
   /** Momento actual (para pruebas). Por defecto, Date.now(). */
   now?: number
+  /**
+   * Partidos de agenda de la lista prioritaria sin cuota de la API, con cuota
+   * ESTIMADA editable (cuotaEstimada). Entran al pool, nunca como cuota real.
+   */
+  agendaSelections?: ParleyLeg[]
 }
 
 /** Selecciones aptas para el parley del día y cuántas se descartaron. */
@@ -126,6 +131,8 @@ export interface TodayPool {
   otherDay: number
   /** Descartadas: partidos de hoy que ya empezaron o terminaron. */
   started: number
+  /** Partidos prioritarios de agenda con cuota estimada (solo en el generador). */
+  agendaEvents?: number
 }
 
 /**
@@ -395,6 +402,10 @@ function legFinding(leg: ParleyLeg): string {
           impliedProbability(leg.odds),
         )}.`
   }
+  if (leg.cuotaEstimada) {
+    const when = formatLegDateTime(leg.inicio)
+    return `Cuota estimada · editable${when ? ` · ${when}` : ''} · ${label}: partido real de la agenda sin cuota de la API; ajusta la cuota con la de tu casa.`
+  }
   return `Respaldo · ${label}: ${
     leg.investigacion?.conclusion ?? leg.note ?? 'sin ficha estadística.'
   }`
@@ -406,7 +417,8 @@ function buildProposal(combo: Combo, index: number, title: string): Parley {
     legs.some((leg) => leg.sport === sport),
   )
   const liveCount = legs.filter((leg) => leg.esDatoReal).length
-  const fallbackCount = legs.length - liveCount
+  const estimatedCount = legs.filter((leg) => !leg.esDatoReal && leg.cuotaEstimada).length
+  const fallbackCount = legs.length - liveCount - estimatedCount
   const probability = combinedImpliedProbability(legs)
   const minorCount = legs.filter((leg) => competitionTier(leg) === 3).length
   const topCount = legs.filter((leg) => competitionTier(leg) === 0).length
@@ -435,7 +447,11 @@ function buildProposal(combo: Combo, index: number, title: string): Parley {
         : `Combina ${sports.map((sport) => SPORTS_META[sport].label).join(', ')}`
     } sin repetir partido, solo con partidos reales de hoy y mañana. Desglose: ${liveCount} ${
       liveCount === 1 ? 'pata' : 'patas'
-    } con cuota real y ${fallbackCount} de respaldo. Probabilidad implícita combinada: ${formatProbability(
+    } con cuota real${
+      estimatedCount > 0
+        ? `, ${estimatedCount} con cuota estimada editable (partidos prioritarios de agenda sin cuota de la API)`
+        : ''
+    } y ${fallbackCount} de respaldo. Probabilidad implícita combinada: ${formatProbability(
       probability,
     )}.${priorityText} Revisa cada selección antes de apostar.`,
     research: legs.map(legFinding),
@@ -463,13 +479,21 @@ function buildTitle(combo: Combo, usedTitles: Set<string>): string {
 
 /** "Hoy hay 3 partidos reales por jugar (7 selecciones)". */
 function todaySummary(pool: TodayPool, scope: string): string {
+  const agenda = pool.agendaEvents ?? 0
+  const agendaText =
+    agenda > 0
+      ? ` y ${agenda === 1 ? '1 partido prioritario' : `${agenda} partidos prioritarios`} de agenda con cuota estimada editable`
+      : ''
+  if (pool.events === 0 && agenda > 0) {
+    return `Hoy y mañana hay ${agenda === 1 ? '1 partido prioritario' : `${agenda} partidos prioritarios`}${scope} de agenda sin cuota de la API (se usa cuota estimada editable)`
+  }
   if (pool.events === 0) {
     return `Hoy y mañana no hay partidos reales${scope} por jugar con cuotas disponibles`
   }
   const events = pool.events === 1 ? '1 partido real' : `${pool.events} partidos reales`
   const selections =
     pool.selections.length === 1 ? '1 selección' : `${pool.selections.length} selecciones`
-  return `Hoy y mañana hay ${events}${scope} por jugar (${selections})`
+  return `Hoy y mañana hay ${events}${scope} por jugar (${selections})${agendaText}`
 }
 
 function buildMessage(
@@ -488,7 +512,7 @@ function buildMessage(
   }
   const noFiller = 'No se usan partidos de respaldo ni de otros días ni de otros deportes.'
   if (added.length === 0) {
-    if (pool.events < 2) {
+    if (pool.events + (pool.agendaEvents ?? 0) < 2) {
       return `${todaySummary(pool, scope)}: se necesitan al menos 2 partidos distintos para un parley. ${noFiller}`
     }
     return totalCombos === 0
@@ -523,6 +547,7 @@ export function generateDailyParleys({
   sport = 'todos',
   risk: riskFilter = 'todos',
   now = Date.now(),
+  agendaSelections = [],
 }: GenerateDailyParleysOptions): GeneratedParleysResult {
   const risks =
     riskFilter === 'todos' ? GENERATOR_RISK_ORDER : [riskFilter]
@@ -531,14 +556,37 @@ export function generateDailyParleys({
       ? selections
       : selections.filter((selection) => selection.sport === sport)
   // Solo partidos reales de HOY por jugar: nada de relleno sin fecha.
-  const today = todaySelections(scopedSelections, now)
+  const todayReal = todaySelections(scopedSelections, now)
+  // Agenda prioritaria con cuota estimada: hoy o mañana (Bogotá), sin empezar.
+  const tomorrowKey = todayReal.tomorrowKey
+  const agenda = agendaSelections.filter((leg) => {
+    if (leg.esDatoReal || !leg.cuotaEstimada || !leg.inicio) return false
+    if (sport !== 'todos' && leg.sport !== sport) return false
+    const start = Date.parse(leg.inicio)
+    if (!Number.isFinite(start) || start <= now) return false
+    const day = bogotaDateKey(start)
+    return (day === todayReal.todayKey || day === tomorrowKey) && competitionTier(leg) === 0
+  })
+  const agendaEvents = new Set(agenda.map((leg) => normalizeText(leg.event)))
+  for (const leg of todayReal.selections) agendaEvents.delete(normalizeText(leg.event))
+  const today: TodayPool = { ...todayReal, agendaEvents: agendaEvents.size }
+  const candidates = [
+    ...todayReal.selections,
+    ...agenda.filter((leg) => agendaEvents.has(normalizeText(leg.event))),
+  ]
+  // Juveniles, reservas y filiales quedan fuera mientras haya al menos 2
+  // partidos profesionales (de cualquier liga de primera o segunda división).
+  const professionalEvents = new Set(
+    candidates.filter((leg) => competitionTier(leg) < 3).map((leg) => normalizeText(leg.event)),
+  )
+  const passes = TIER_PASSES.filter((tier) => tier < 3 || professionalEvents.size < 2)
   // Combinaciones por pasada (se calculan solo si hacen falta). Una pasada
   // con el mismo grupo de selecciones que la anterior no se repite.
   const passCombos = new Map<CompetitionTier, Record<RiskLevel, ScoredCombo[]> | null>()
   let lastPoolKey = ''
   const combosFor = (maxTier: CompetitionTier) => {
     if (!passCombos.has(maxTier)) {
-      const pool = buildPool(today.selections, maxTier)
+      const pool = buildPool(candidates, maxTier)
       const poolKey = pool.map((item) => item.leg.id).join('|')
       passCombos.set(maxTier, poolKey === lastPoolKey ? null : findCombos(pool))
       lastPoolKey = poolKey
@@ -561,7 +609,7 @@ export function generateDailyParleys({
     // alcanzan para este tramo se suman ligas normales y luego menores.
     // Dentro de cada pasada: primero propuestas variadas y, si el rango
     // quedaría vacío (pocas selecciones), se acepta solapamiento.
-    for (const maxTier of TIER_PASSES) {
+    for (const maxTier of passes) {
       if (addedForRisk >= limit) break
       const combos = combosFor(maxTier)
       if (!combos) continue

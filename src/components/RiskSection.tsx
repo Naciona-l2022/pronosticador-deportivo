@@ -16,6 +16,8 @@ interface RiskSectionProps {
   legStates: ReadonlyMap<string, LegMatchState>
   onResultChange: (parley: Parley, status: ParleyResultStatus) => void
   onDelete?: (parley: Parley) => void
+  /** Ajusta la cuota de una pata estimada o manual de un parley. */
+  onLegOddsChange?: (parley: Parley, legId: string, odds: number) => void
   /** Distingue los ids de encabezado cuando hay varias listas (una por día). */
   idSuffix?: string
   /** Día actual en Colombia (YYYY-MM-DD). */
@@ -32,6 +34,7 @@ export function RiskSection({
   legStates,
   onResultChange,
   onDelete,
+  onLegOddsChange,
   idSuffix,
   todayKey,
 }: RiskSectionProps) {
@@ -76,6 +79,9 @@ export function RiskSection({
             legStates={legStates}
             onResultChange={(status) => onResultChange(parley, status)}
             onDelete={onDelete ? () => onDelete(parley) : undefined}
+            onLegOddsChange={
+              onLegOddsChange ? (legId, odds) => onLegOddsChange(parley, legId, odds) : undefined
+            }
             todayKey={todayKey}
           />
         ))}

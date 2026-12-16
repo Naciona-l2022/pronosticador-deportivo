@@ -59,7 +59,7 @@ export function agendaManualLeg(match: CenterMatch, side: 'home' | 'away'): Parl
   }
 }
 
-function coveredByRealOdds(match: CenterMatch, real: ParleyLeg[]): boolean {
+export function coveredByRealOdds(match: CenterMatch, real: ParleyLeg[]): boolean {
   const start = Date.parse(match.start)
   return real.some((selection) => {
     if (selection.sport !== match.sport || !selection.inicio) return false

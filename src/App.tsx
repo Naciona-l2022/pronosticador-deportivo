@@ -360,6 +360,27 @@ function App({ headerActions, uid = null }: AppProps) {
     setDataVersion((current) => current + 1)
   }
 
+  /**
+   * Ajusta la cuota de una pata estimada o manual de un parley guardado (la
+   * cuota real de la API no se edita). El nivel se recalcula con la cuota
+   * total y el cambio se sincroniza con Firestore.
+   */
+  function updateLegOdds(parley: Parley, legId: string, odds: number) {
+    if (!Number.isFinite(odds) || odds <= 1) return
+    setCustomParleys((current) =>
+      current.map((item) =>
+        item.id !== parley.id
+          ? item
+          : {
+              ...item,
+              legs: item.legs.map((leg) =>
+                leg.id === legId && !leg.esDatoReal && leg.cuotaManual ? { ...leg, odds } : leg,
+              ),
+            },
+      ),
+    )
+  }
+
   /** Elimina el parley y su resultado (se borra también de la nube). */
   function deleteParley(parley: Parley) {
     setCustomParleys((current) => current.filter((item) => item.id !== parley.id))
@@ -904,6 +925,7 @@ function App({ headerActions, uid = null }: AppProps) {
                       legStates={legStates}
                       onResultChange={handleResultChange}
                       onDelete={deleteParley}
+                      onLegOddsChange={updateLegOdds}
                       todayKey={todayKey}
                     />
                   ))}
@@ -922,6 +944,7 @@ function App({ headerActions, uid = null }: AppProps) {
                   legStates={legStates}
                   onResultChange={handleResultChange}
                   onDelete={deleteParley}
+                  onLegOddsChange={updateLegOdds}
                   todayKey={todayKey}
                 />
               ))

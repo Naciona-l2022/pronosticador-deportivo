@@ -140,8 +140,26 @@ export function competitionTier(leg: LegLike): CompetitionTier {
   return tier
 }
 
+/**
+ * Equipo juvenil o filial por su nombre: "Milan U20", "Club Brugge II",
+ * "Jong Ajax", "Real Madrid Castilla", "Barcelona Atlètic", "Bayern II",
+ * "Sevilla B", "Inter Primavera", "Chelsea Reserves".
+ */
+const YOUTH_TEAM =
+  /(\bu ?(1[5-9]|2[0-3])\b|\bsub ?(1[5-9]|2[0-3])\b|\bii\b|\biii\b|\bprimavera\b|\breserves?\b|\breservas?\b|\bjong\b|\bcastilla\b|\batletic\b|\byouth\b|\bjuvenil\b|\bacademy\b|\s(b|c)$)/
+
+/** true si la pata es de una categoría juvenil, reserva o filial. */
+export function isYouthOrReserve(leg: Pick<ParleyLeg, 'event' | 'competition' | 'ligaKey'>): boolean {
+  const teams = plain(leg.event).split(/\s+(?:vs|v|x|@)\s+/)
+  return (
+    teams.some((team) => YOUTH_TEAM.test(team.trim())) ||
+    MINOR.test(plain(leg.competition)) ||
+    MINOR.test(plain(leg.ligaKey))
+  )
+}
+
 function computeTier(leg: LegLike): CompetitionTier {
-  if (MINOR.test(plain(leg.competition)) || MINOR.test(plain(leg.event)) || MINOR.test(plain(leg.ligaKey))) return 3
+  if (isYouthOrReserve(leg) || MINOR.test(plain(leg.event))) return 3
   if (priorityRank(leg) >= 0) return 0
   return isMajor(leg) ? 1 : 2
 }

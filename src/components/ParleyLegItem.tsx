@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import type { LegMatchState } from '../services/matchCenterService'
 import type { FormResult, ParleyLeg } from '../types'
 import { formatOdds, formatProbability } from '../utils/format'
@@ -13,6 +14,42 @@ interface ParleyLegItemProps {
   index: number
   /** Estado actual del partido según los marcadores sincronizados. */
   matchState?: LegMatchState | null
+  /** Permite ajustar la cuota de una pata estimada o manual (nunca la real). */
+  onOddsChange?: (odds: number) => void
+}
+
+/** Casilla de cuota editable: se guarda al salir o con Enter si es mayor que 1. */
+function OddsEditor({ leg, onCommit }: { leg: ParleyLeg; onCommit: (odds: number) => void }) {
+  const [draft, setDraft] = useState(leg.odds > 1 ? leg.odds.toFixed(2) : '')
+  const value = Number.parseFloat(draft.replace(',', '.'))
+  const valid = Number.isFinite(value) && value > 1
+  const commit = () => {
+    if (valid && Math.abs(value - leg.odds) >= 0.005) onCommit(Math.round(value * 100) / 100)
+    else setDraft(leg.odds > 1 ? leg.odds.toFixed(2) : '')
+  }
+  return (
+    <label
+      className={`flex shrink-0 items-center gap-0.5 rounded-md border bg-base/70 px-1.5 py-0.5 focus-within:border-acid/50 ${
+        valid ? 'border-sky-400/30' : 'border-amber-400/50'
+      }`}
+      title={leg.cuotaEstimada ? 'Cuota estimada · editable: escribe la de tu casa' : 'Cuota manual · editable'}
+    >
+      <input
+        type="text"
+        inputMode="decimal"
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') event.currentTarget.blur()
+        }}
+        aria-label={`Cuota de ${leg.selection} (editable)`}
+        aria-invalid={!valid}
+        className="w-11 bg-transparent text-right font-mono text-[12px] font-semibold text-white outline-none"
+      />
+      <span className="font-mono text-[11px] text-slate-400">x</span>
+    </label>
+  )
 }
 
 const FORM_CLASS: Record<FormResult, string> = {
@@ -121,7 +158,7 @@ function MatchStatusLine({ leg, state }: { leg: ParleyLeg; state: LegMatchState 
   )
 }
 
-export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemProps) {
+export function ParleyLegItem({ leg, index, matchState = null, onOddsChange }: ParleyLegItemProps) {
   const research = leg.investigacion
   const consensus = leg.consenso ?? null
   const { result, reason } = legResult(leg, matchState)
@@ -143,9 +180,13 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
               <LegCrest leg={leg} size="sm" />
               <span className="truncate">{leg.event}</span>
             </p>
-            <span className="shrink-0 font-mono text-[12px] font-semibold text-white">
-              {formatOdds(leg.odds)}
-            </span>
+            {onOddsChange && !leg.esDatoReal && leg.cuotaManual ? (
+              <OddsEditor key={leg.odds} leg={leg} onCommit={onOddsChange} />
+            ) : (
+              <span className="shrink-0 font-mono text-[12px] font-semibold text-white">
+                {formatOdds(leg.odds)}
+              </span>
+            )}
           </div>
 
           <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px]">
@@ -185,7 +226,7 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
                   ? 'Cuota en caché'
                   : 'Cuota real'
                 : leg.cuotaEstimada
-                  ? 'Cuota estimada'
+                  ? 'Cuota estimada · editable'
                   : leg.cuotaManual
                     ? 'Cuota manual'
                     : 'Respaldo'}
