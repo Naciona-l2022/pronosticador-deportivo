@@ -1,7 +1,7 @@
 import type { CenterMatch } from '../services/matchCenterService'
 import type { Market, ParleyLeg, RiskLevel, Sport } from '../types'
 import { agendaOrigin, coveredByRealOdds } from './agendaLegs'
-import { agendaTierAllowed, prioritySortKey } from './competitionPriority'
+import { agendaTierAllowed, isNbaGame, prioritySortKey } from './competitionPriority'
 import { calculateRiskLevel, calculateTotalOdds } from './parleyCalculator'
 import { addDays, bogotaDateKey } from './week'
 
@@ -87,6 +87,8 @@ export function fallbackMatches(matches: CenterMatch[], sports: Sport[], now = D
     .filter((match) => {
       if (!sports.includes(match.sport) || (match.status !== 'upcoming' && match.status !== 'unknown')) return false
       if (!match.home.trim() || !match.away.trim()) return false
+      // Baloncesto: solo partidos de la NBA (ni EuroLeague ni otras ligas).
+      if (match.sport === 'baloncesto' && !isNbaGame(matchLike(match))) return false
       const start = Date.parse(match.start)
       if (!Number.isFinite(start) || start <= now) return false
       const day = bogotaDateKey(start)

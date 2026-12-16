@@ -178,12 +178,29 @@ export const PRIORITY_LABEL = `${PRIORITY_COMPETITIONS.slice(0, -1)
   .map((entry) => entry.label)
   .join(', ')} y ${PRIORITY_COMPETITIONS.at(-1)?.label}`
 
+/** Las 30 franquicias de la NBA, por su apodo (único entre ellas). */
+const NBA_FRANCHISE =
+  /\b(celtics|nets|knicks|76ers|sixers|raptors|bulls|cavaliers|cavs|pistons|pacers|bucks|hawks|hornets|heat|magic|wizards|nuggets|timberwolves|wolves|thunder|trail blazers|blazers|jazz|warriors|clippers|lakers|suns|kings|mavericks|mavs|rockets|grizzlies|pelicans|spurs)$/
+/** Competiciones con equipos o nombres parecidos que NO son la NBA. */
+const NOT_NBA = /\b(wnba|g league|gleague|summer league|nbl|ncaa|college|women|femenin)/
+
+/**
+ * true solo para un partido de la NBA: baloncesto, sin ser WNBA / G League /
+ * Summer League, y con los dos equipos entre las 30 franquicias. Así un
+ * amistoso contra un club europeo o una pata mal etiquetada no entra.
+ */
+export function isNbaGame(leg: LegLike): boolean {
+  if (leg.sport !== 'baloncesto') return false
+  if (NOT_NBA.test(plain(leg.competition)) || NOT_NBA.test(plain(leg.ligaKey))) return false
+  const teams = plain(leg.event).split(/\s+(?:vs|v|x|@|at)\s+/)
+  return teams.length === 2 && teams.every((team) => NBA_FRANCHISE.test(team.trim()))
+}
+
 /**
  * Partidos de agenda (sin cuota de la API) que pueden entrar al generador con
- * cuota estimada: la lista prioritaria y, en baloncesto, también las otras
- * competiciones principales (EuroLeague), que la agenda trae junto a la NBA.
+ * cuota estimada: la lista prioritaria de fútbol y, en baloncesto, solo NBA.
  */
 export function agendaTierAllowed(leg: LegLike): boolean {
-  const tier = competitionTier(leg)
-  return tier === 0 || (leg.sport === 'baloncesto' && tier === 1)
+  if (leg.sport === 'baloncesto') return isNbaGame(leg)
+  return competitionTier(leg) === 0
 }

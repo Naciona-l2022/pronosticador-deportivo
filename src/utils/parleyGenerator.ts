@@ -7,7 +7,7 @@ import type {
   Sport,
   SportFilter,
 } from '../types'
-import { agendaTierAllowed, competitionTier, PRIORITY_LABEL, prioritySortKey, type CompetitionTier } from './competitionPriority'
+import { agendaTierAllowed, competitionTier, isNbaGame, PRIORITY_LABEL, prioritySortKey, type CompetitionTier } from './competitionPriority'
 import { formatOdds, formatProbability, normalizeText } from './format'
 import { RISK_META, SPORTS_META, SPORT_ORDER } from './parley'
 import {
@@ -504,7 +504,8 @@ function buildMessage(
   sport: SportFilter,
   pool: TodayPool,
 ): string {
-  const scope = sport === 'todos' ? '' : ` de ${SPORTS_META[sport].label}`
+  const scope =
+    sport === 'todos' ? '' : ` de ${SPORTS_META[sport].label}${sport === 'baloncesto' ? ' (NBA)' : ''}`
   // "Moderada (…), Riesgo (…) ni Súper riesgo (…)"
   const rangeText = (list: RiskLevel[]) => {
     const labels = list.map((risk) => `${RISK_META[risk].shortLabel} (${RISK_META[risk].range})`)
@@ -551,17 +552,18 @@ export function generateDailyParleys({
 }: GenerateDailyParleysOptions): GeneratedParleysResult {
   const risks =
     riskFilter === 'todos' ? GENERATOR_RISK_ORDER : [riskFilter]
-  const scopedSelections =
-    sport === 'todos'
-      ? selections
-      : selections.filter((selection) => selection.sport === sport)
+  // Filtro estricto por deporte; en baloncesto, solo partidos de la NBA
+  // (nada de fútbol, tenis, EuroLeague ni otras ligas).
+  const inScope = (leg: ParleyLeg) =>
+    (sport === 'todos' || leg.sport === sport) && (leg.sport !== 'baloncesto' || isNbaGame(leg))
+  const scopedSelections = selections.filter(inScope)
   // Solo partidos reales de HOY por jugar: nada de relleno sin fecha.
   const todayReal = todaySelections(scopedSelections, now)
   // Agenda prioritaria con cuota estimada: hoy o mañana (Bogotá), sin empezar.
   const tomorrowKey = todayReal.tomorrowKey
   const agenda = agendaSelections.filter((leg) => {
     if (leg.esDatoReal || !leg.cuotaEstimada || !leg.inicio) return false
-    if (sport !== 'todos' && leg.sport !== sport) return false
+    if (!inScope(leg)) return false
     const start = Date.parse(leg.inicio)
     if (!Number.isFinite(start) || start <= now) return false
     const day = bogotaDateKey(start)
