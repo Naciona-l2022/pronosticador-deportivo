@@ -188,3 +188,61 @@ export function buildFreeLeg(
     ...(estimate ? { cuotaEstimada: true } : {}),
   }
 }
+
+/** Partido escrito por el usuario cuando la API y la agenda no traen partidos. */
+export interface ManualMatchInput {
+  sport: Sport
+  home: string
+  away: string
+  /** Día del partido (YYYY-MM-DD, hora de Colombia). */
+  dateKey: string
+  /** Hora local de Colombia, HH:MM. */
+  time: string
+}
+
+const TIME_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/
+
+/** Motivo por el que el partido manual no está completo, o null si sirve. */
+export function manualMatchProblem(input: ManualMatchInput): string | null {
+  const home = input.home.trim()
+  const away = input.away.trim()
+  if (home.length < 2 || away.length < 2) return 'Escribe los dos equipos'
+  if (normalizeText(home) === normalizeText(away)) return 'Los equipos deben ser distintos'
+  if (!TIME_PATTERN.test(input.time)) return 'Escribe la hora (HH:MM)'
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.dateKey)) return 'Elige el día'
+  return null
+}
+
+/**
+ * Convierte el partido escrito por el usuario en un partido del mercado
+ * libre. Solo usa lo que el usuario escribió: equipos, día y hora (Colombia).
+ * Sin estadísticas ni cuotas: la cuota se escribe en el ticket.
+ */
+export function manualMatchEvent(input: ManualMatchInput): FreeMarketEvent | null {
+  if (manualMatchProblem(input)) return null
+  const home = input.home.trim().replace(/\s+/g, ' ')
+  const away = input.away.trim().replace(/\s+/g, ' ')
+  const [hours, minutes] = input.time.split(':').map(Number)
+  // Medianoche de Colombia (UTC-5, sin horario de verano) + hora escrita.
+  const start = Date.parse(`${input.dateKey}T00:00:00Z`) + 5 * 60 * 60 * 1000 + (hours * 60 + minutes) * 60 * 1000
+  const inicio = new Date(start).toISOString()
+  const event = `${home} vs ${away}`
+  const key = `manual|${input.sport}|${normalizeText(event)}|${inicio}`
+  const template: ParleyLeg = {
+    id: `manual-${normalizeText(`${input.sport}-${event}-${inicio}`).replace(/[^a-z0-9]+/g, '-')}`,
+    sport: input.sport,
+    competition: 'Partido manual',
+    event,
+    market: 'Gana',
+    line: 'ML',
+    selection: home,
+    odds: 0,
+    investigacion: null,
+    inicio,
+    consenso: null,
+    esDatoReal: false,
+    fuenteDato: 'Cuota manual',
+    cuotaManual: true,
+  }
+  return { key, sport: input.sport, event, home, away, template }
+}

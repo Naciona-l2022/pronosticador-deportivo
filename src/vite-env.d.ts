@@ -1,10 +1,13 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
-  /** Clave de la API deportiva. Nunca se debe exponer en el cliente como secreto. */
-  readonly VITE_SPORTS_API_KEY?: string
-  /** Endpoint HTTP que devuelve las selecciones deportivas. */
+  /**
+   * Endpoint propio que devuelve selecciones deportivas (opcional). Vacío o con
+   * la URL de The Odds API, las cuotas se piden al Worker (/api/odds).
+   */
   readonly VITE_SPORTS_API_URL?: string
+  /** Base del intermediario de cuotas. Por defecto "/api/odds"; "off" lo desactiva. */
+  readonly VITE_ODDS_PROXY_URL?: string
   /** Clave de TheSportsDB para escudos. Por defecto, la gratuita "123". */
   readonly VITE_THESPORTSDB_KEY?: string
   /** Configuración web de Firebase (Auth + Firestore). */

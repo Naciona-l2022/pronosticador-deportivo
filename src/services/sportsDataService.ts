@@ -11,6 +11,16 @@ import type {
 import { normalizeText } from '../utils/format'
 import { SPORTS_META, SUPPORTED_MARKETS, SPORT_ORDER } from '../utils/parley'
 import { addDays, bogotaDateKey, bogotaMidnight } from '../utils/week'
+import {
+  OddsProxyError,
+  clearOddsBlock,
+  currentOddsBlock,
+  oddsErrorMessage,
+  oddsProxyEnabled,
+  oddsProxyGet,
+  type OddsProxyResult,
+  oddsWindowStart,
+} from './oddsProxy'
 
 const FALLBACK_SOURCE: DataSourceLabel = 'Simulado / Respaldo'
 const REAL_SOURCE: DataSourceLabel = 'API deportiva'
@@ -21,6 +31,11 @@ const CACHE_STORAGE_KEY = 'pronosticador-pro:sports-data:v5'
 const CACHE_TTL_MS = 30 * 60 * 1000
 /** Tras un fallo de la API se reintenta pronto, pero no en cada clic. */
 const FALLBACK_RETRY_MS = 60 * 1000
+/** Con cuotas guardadas (sin créditos) se vuelve a mirar cada 10 min. */
+const CACHED_ODDS_RETRY_MS = 10 * 60 * 1000
+/** Última jornada con cuotas reales, por dispositivo (respaldo si el Worker falla). */
+const LAST_GOOD_STORAGE_KEY = 'ganaplay:last-odds:v1'
+const LAST_GOOD_MAX_AGE_MS = 36 * 60 * 60 * 1000
 
 /* -------------------------------------------------------------------------- */
 /*                         Configuración de The Odds API                      */
@@ -121,10 +136,22 @@ export interface SportsDataSnapshot {
   desdeCache: boolean
   /** Peticiones restantes del plan de la API, si la API lo informa. */
   peticionesRestantes: number | null
+  /**
+   * true si las cuotas reales vienen de la copia guardada (la API no tiene
+   * créditos o no respondió). Las cuotas pueden haber cambiado.
+   */
+  cuotasEnCache?: boolean
+  /** Cuándo se guardaron esas cuotas (ISO). */
+  cacheGuardadoEn?: string | null
 }
 
+/**
+ * Origen de las cuotas. The Odds API siempre pasa por el Worker (/api/odds):
+ * la clave no está en el navegador. `apiUrl` solo se usa con una API propia
+ * (adaptador genérico, sin clave en el frontend).
+ */
 interface ApiConfig {
-  apiKey: string
+  mode: 'odds-proxy' | 'generic' | 'off'
   apiUrl: string
 }
 
@@ -147,7 +174,24 @@ class SportsApiError extends Error {
 
 /** 404/422: competición sin datos o consulta no válida para ella. Se ignora en silencio. */
 function isIgnorableLeagueError(error: unknown): boolean {
-  return error instanceof SportsApiError && (error.status === 404 || error.status === 422)
+  return (
+    (error instanceof SportsApiError || error instanceof OddsProxyError) &&
+    (error.status === 404 || error.status === 422)
+  )
+}
+
+/** Créditos agotados, clave inválida/ausente o límite: no tiene sentido seguir pidiendo. */
+function isQuotaError(error: unknown): boolean {
+  return (
+    error instanceof OddsProxyError &&
+    (error.code === 'OUT_OF_USAGE_CREDITS' ||
+      error.code === 'INVALID_KEY' ||
+      error.code === 'MISSING_KEY' ||
+      error.code === 'RATE_LIMITED' ||
+      error.status === 401 ||
+      error.status === 402 ||
+      error.status === 429)
+  )
 }
 
 /* -------------------------------------------------------------------------- */
@@ -181,11 +225,12 @@ function asNumber(value: unknown): number | null {
 }
 
 function readConfig(): ApiConfig {
-  const env = import.meta.env
-  return {
-    apiKey: (env.VITE_SPORTS_API_KEY ?? '').trim(),
-    apiUrl: (env.VITE_SPORTS_API_URL ?? '').trim().replace(/\/+$/, ''),
+  const apiUrl = (import.meta.env.VITE_SPORTS_API_URL ?? '').trim().replace(/\/+$/, '')
+  // Sin URL o con la de The Odds API: cuotas vía el Worker (clave en el servidor).
+  if (!apiUrl || isOddsApi(apiUrl)) {
+    return { mode: oddsProxyEnabled() ? 'odds-proxy' : 'off', apiUrl: '/api/odds' }
   }
+  return { mode: 'generic', apiUrl }
 }
 
 /** Hash corto y no reversible para invalidar la caché si cambia la clave. */
@@ -198,7 +243,7 @@ function hashText(value: string): string {
 }
 
 function cacheSource(config: ApiConfig): string {
-  return `${config.apiUrl}#${hashText(config.apiKey)}`
+  return `${config.mode}:${config.apiUrl}#${hashText(config.apiUrl)}`
 }
 
 function isOddsApi(apiUrl: string): boolean {
@@ -342,7 +387,7 @@ function mergeWithFallback(realSelections: ParleyLeg[]): {
 /* -------------------------------------------------------------------------- */
 
 function describeError(error: unknown): string {
-  if (error instanceof SportsApiError) return error.message
+  if (error instanceof SportsApiError || error instanceof OddsProxyError) return error.message
   if (error instanceof DOMException && error.name === 'AbortError') {
     return 'La API no respondió a tiempo'
   }
@@ -350,11 +395,9 @@ function describeError(error: unknown): string {
 }
 
 function statusMessage(status: number): string {
-  if (status === 401) return 'La API rechazó la clave (401)'
-  // 429: demasiadas peticiones seguidas o créditos agotados.
-  if (status === 429) return 'La API limitó las peticiones (429): reintenta en unos segundos'
-  if (status === 422) return 'La API no aceptó la consulta (422)'
-  return `La API respondió ${status}`
+  // The Odds API responde 401 tanto por clave inválida como por créditos
+  // agotados; el detalle (error_code) lo interpreta oddsProxy.
+  return oddsErrorMessage(null, status)
 }
 
 async function requestJson(
@@ -400,15 +443,6 @@ interface LeagueRequest {
   key: string
 }
 
-function oddsUrl(config: ApiConfig, path: string, params: Record<string, string> = {}): URL {
-  const url = new URL(`${config.apiUrl}${path}`)
-  url.searchParams.set('apiKey', config.apiKey)
-  for (const [name, value] of Object.entries(params)) {
-    url.searchParams.set(name, value)
-  }
-  return url
-}
-
 function parseActiveSports(payload: unknown): OddsSport[] {
   if (!Array.isArray(payload)) return []
   return payload.flatMap((item) => {
@@ -440,19 +474,26 @@ const EVENTS_BATCH = 3
  * 404/422 (competición sin datos); null si no se pudo saber (red, 429…).
  */
 async function countEventsInWindow(
-  config: ApiConfig,
   key: string,
   window: { from: number; to: number },
+  cacheOnly: boolean,
 ): Promise<number | null> {
   try {
-    const { data } = await requestJson(
-      oddsUrl(config, `/sports/${key}/events`, {
+    const { data } = await oddsProxyGet(
+      `sports/${key}/events`,
+      {
         dateFormat: 'iso',
-        commenceTimeFrom: apiTime(window.from),
+        commenceTimeFrom: oddsWindowStart(window.from),
         commenceTimeTo: apiTime(window.to),
-      }),
+      },
+      { cacheOnly },
     )
-    return Array.isArray(data) ? data.length : 0
+    if (!Array.isArray(data)) return 0
+    // La copia guardada puede traer partidos ya jugados: solo cuentan los de la ventana.
+    return data.filter((item) => {
+      const start = isRecord(item) ? Date.parse(String(item.commence_time)) : Number.NaN
+      return Number.isFinite(start) && start >= window.from && start < window.to
+    }).length
   } catch (error) {
     return isIgnorableLeagueError(error) ? 0 : null
   }
@@ -460,14 +501,14 @@ async function countEventsInWindow(
 
 /** Cuenta los partidos de hoy/mañana de todas las competiciones, de a pocas. */
 async function countAllEvents(
-  config: ApiConfig,
   keys: string[],
   window: { from: number; to: number },
+  cacheOnly: boolean,
 ): Promise<Map<string, number | null>> {
   const counts = new Map<string, number | null>()
   for (let index = 0; index < keys.length; index += EVENTS_BATCH) {
     const batch = keys.slice(index, index + EVENTS_BATCH)
-    const values = await Promise.all(batch.map((key) => countEventsInWindow(config, key, window)))
+    const values = await Promise.all(batch.map((key) => countEventsInWindow(key, window, cacheOnly)))
     batch.forEach((key, position) => counts.set(key, values[position]))
   }
   return counts
@@ -493,9 +534,9 @@ function rankLeagues(keys: string[], preferred: string[], counts: Map<string, nu
  * usan las preferidas activas para no quedarse sin cuotas.
  */
 async function planLeagues(
-  config: ApiConfig,
   active: OddsSport[],
   window: { from: number; to: number },
+  cacheOnly = false,
 ): Promise<LeagueRequest[]> {
   const keysBySport = Object.fromEntries(
     SPORT_ORDER.map((sport) => [
@@ -503,7 +544,7 @@ async function planLeagues(
       active.filter((item) => item.group === SPORT_GROUPS[sport]).map((item) => item.key),
     ]),
   ) as Record<Sport, string[]>
-  const counts = await countAllEvents(config, SPORT_ORDER.flatMap((sport) => keysBySport[sport]), window)
+  const counts = await countAllEvents(SPORT_ORDER.flatMap((sport) => keysBySport[sport]), window, cacheOnly)
   const unknownAll = [...counts.values()].every((count) => count === null)
 
   const preferred: Record<Sport, string[]> = {
@@ -720,45 +761,99 @@ function buildOddsMotivo(
   return parts.join(' ')
 }
 
-async function fetchOddsApiSnapshot(config: ApiConfig): Promise<SportsDataSnapshot> {
+const cacheTimeFormatter = new Intl.DateTimeFormat('es-CO', {
+  weekday: 'short',
+  hour: '2-digit',
+  minute: '2-digit',
+  timeZone: 'America/Bogota',
+})
+
+/** Aviso de cuotas guardadas: cuándo se guardaron y que pueden haber cambiado. */
+function cachedOddsMotivo(savedAt: string | null, reason: string | null): string {
+  const time = savedAt ? cacheTimeFormatter.format(new Date(savedAt)) : null
+  return `${reason ?? 'La API de cuotas no está disponible'}. Se muestran cuotas reales guardadas${
+    time ? ` (${time} COT)` : ''
+  }: pueden haber cambiado, confírmalas en tu casa de apuestas o edítalas en el ticket.`
+}
+
+/** Marca las patas reales que vienen de la copia guardada. */
+function markCached(legs: ParleyLeg[], savedAt: string): ParleyLeg[] {
+  return legs.map((leg) => ({ ...leg, cuotaEnCache: true, cuotaGuardadaEn: savedAt }))
+}
+
+function withCacheInfo(snapshot: SportsDataSnapshot, savedAt: string | null): SportsDataSnapshot {
+  return { ...snapshot, cuotasEnCache: true, cacheGuardadoEn: savedAt }
+}
+
+async function fetchOddsApiSnapshot(): Promise<SportsDataSnapshot> {
   let remaining: number | null = null
+  // Créditos agotados o clave mal configurada: solo se piden datos guardados
+  // (copia de respaldo del Worker), nunca consultas que gasten créditos.
+  let cacheOnly = currentOddsBlock() !== null
+  let oldestStale: string | null = null
+  const track = (staleSavedAt: string | null) => {
+    if (staleSavedAt && (oldestStale === null || staleSavedAt < oldestStale)) oldestStale = staleSavedAt
+  }
+  const blockReason = () => {
+    const block = currentOddsBlock()
+    return block ? oddsErrorMessage(block.code, null) : null
+  }
 
   // El listado de deportes no consume cuota en The Odds API.
   let leagues: LeagueRequest[]
   try {
-    const result = await requestJson(oddsUrl(config, '/sports'))
+    const result = await oddsProxyGet('sports', {}, { cacheOnly })
+    track(result.staleSavedAt)
     remaining = result.remaining
-    leagues = await planLeagues(config, parseActiveSports(result.data), selectionWindow(Date.now()))
+    // Si /sports ya informa 0 créditos, las cuotas se buscan solo en la copia guardada.
+    if (currentOddsBlock()) cacheOnly = true
+    leagues = await planLeagues(parseActiveSports(result.data), selectionWindow(Date.now()), cacheOnly)
   } catch (error) {
-    return fallbackSnapshot(`${describeError(error)}; no hay cuotas reales.`)
+    return fallbackSnapshot(`${describeError(error)}; no hay cuotas reales.`, cacheOnly ? 0 : null)
   }
 
   if (leagues.length === 0) {
     return fallbackSnapshot(
-      'La API no tiene ligas activas de Fútbol, Baloncesto o Tenis ahora.',
-      remaining,
+      cacheOnly
+        ? `${blockReason() ?? 'La API no está disponible'}; no hay cuotas guardadas de hoy ni mañana.`
+        : 'La API no tiene ligas activas de Fútbol, Baloncesto o Tenis ahora.',
+      cacheOnly ? 0 : remaining,
     )
   }
 
   const now = Date.now()
+  const window = selectionWindow(now)
   let soccerIndex = 0
-  const results = await Promise.allSettled(
-    leagues.map((league) =>
-      requestJson(
-        oddsUrl(config, `/sports/${league.key}/odds`, {
-          regions: 'eu',
-          markets:
-            league.sport === 'futbol' && soccerIndex++ >= SOCCER_TOTALS_LEAGUES
-              ? 'h2h'
-              : ODDS_MARKETS[league.sport],
-          oddsFormat: 'decimal',
-          dateFormat: 'iso',
-          commenceTimeFrom: apiTime(selectionWindow(now).from),
-          commenceTimeTo: apiTime(selectionWindow(now).to),
-        }),
-      ),
-    ),
-  )
+  const requests = leagues.map((league) => ({
+    path: `sports/${league.key}/odds`,
+    params: {
+      regions: 'eu',
+      markets:
+        league.sport === 'futbol' && soccerIndex++ >= SOCCER_TOTALS_LEAGUES ? 'h2h' : ODDS_MARKETS[league.sport],
+      oddsFormat: 'decimal',
+      dateFormat: 'iso',
+      commenceTimeFrom: oddsWindowStart(window.from),
+      commenceTimeTo: apiTime(window.to),
+    },
+  }))
+  const settle = (index: number, onlyCache: boolean): Promise<PromiseSettledResult<OddsProxyResult>> =>
+    oddsProxyGet(requests[index].path, requests[index].params, { cacheOnly: onlyCache }).then(
+      (value) => ({ status: 'fulfilled', value }),
+      (reason: unknown) => ({ status: 'rejected', reason }),
+    )
+  let results: PromiseSettledResult<OddsProxyResult>[]
+  if (cacheOnly) {
+    // Solo caché no gasta créditos: todas las ligas a la vez.
+    results = await Promise.all(requests.map((_, index) => settle(index, true)))
+  } else {
+    // La primera liga va sola: si la API dice que no hay créditos (o la clave
+    // no sirve), las demás se piden solo a la copia guardada.
+    const first = await settle(0, false)
+    const quotaHit = first.status === 'rejected' && isQuotaError(first.reason)
+    if (quotaHit || (first.status === 'fulfilled' && first.value.staleSavedAt)) cacheOnly = true
+    const rest = await Promise.all(requests.slice(1).map((_, index) => settle(index + 1, cacheOnly)))
+    results = [first, ...rest]
+  }
 
   const realSelections: ParleyLeg[] = []
   const usedIds = new Set<string>()
@@ -767,39 +862,49 @@ async function fetchOddsApiSnapshot(config: ApiConfig): Promise<SportsDataSnapsh
 
   results.forEach((result, index) => {
     if (result.status === 'rejected') {
-      // Competición sin datos (404/422): se ignora sin avisar.
+      // Competición sin datos (404/422) o sin copia guardada: se ignora sin avisar.
       if (isIgnorableLeagueError(result.reason)) return
       failedLeagues += 1
       firstError ??= describeError(result.reason)
       return
     }
+    track(result.value.staleSavedAt)
     if (result.value.remaining !== null) {
       remaining =
         remaining === null ? result.value.remaining : Math.min(remaining, result.value.remaining)
     }
-    for (const selection of leagueToSelections(leagues[index].sport, result.value.data, now)) {
+    const legs = leagueToSelections(leagues[index].sport, result.value.data, now)
+    const marked = result.value.staleSavedAt ? markCached(legs, result.value.staleSavedAt) : legs
+    for (const selection of marked) {
       if (usedIds.has(selection.id)) continue
       usedIds.add(selection.id)
       realSelections.push(selection)
     }
   })
+  if (cacheOnly && currentOddsBlock()?.code === 'OUT_OF_USAGE_CREDITS') remaining = 0
 
   if (realSelections.length === 0) {
     return fallbackSnapshot(
-      failedLeagues === leagues.length && firstError
-        ? `${firstError}; no hay cuotas reales.`
-        : 'La API no tiene cuotas para hoy ni mañana.',
+      cacheOnly
+        ? `${blockReason() ?? firstError ?? 'La API no está disponible'}; no hay cuotas guardadas de hoy ni mañana.`
+        : failedLeagues === leagues.length && firstError
+          ? `${firstError}; no hay cuotas reales.`
+          : 'La API no tiene cuotas para hoy ni mañana.',
       remaining,
     )
   }
 
   const { selections } = mergeWithFallback(realSelections)
-  return buildSnapshot(
+  const anyCached = realSelections.some((selection) => selection.cuotaEnCache)
+  const snapshot = buildSnapshot(
     selections,
     realSelections.length,
-    buildOddsMotivo(realSelections, failedLeagues, firstError),
+    anyCached
+      ? cachedOddsMotivo(oldestStale, blockReason() ?? firstError)
+      : buildOddsMotivo(realSelections, failedLeagues, firstError),
     remaining,
   )
+  return anyCached ? withCacheInfo(snapshot, oldestStale) : snapshot
 }
 
 /* -------------------------------------------------------------------------- */
@@ -988,10 +1093,9 @@ async function fetchGenericSnapshot(config: ApiConfig): Promise<SportsDataSnapsh
   let payload: unknown
   try {
     payload = (
-      await requestJson(url, {
-        Authorization: `Bearer ${config.apiKey}`,
-        'X-API-Key': config.apiKey,
-      })
+      // Sin clave en el navegador: una API propia debe ser pública o ir
+      // detrás de su propio intermediario.
+      await requestJson(url)
     ).data
   } catch (error) {
     return fallbackSnapshot(`${describeError(error)}; no hay cuotas reales.`)
@@ -1047,6 +1151,64 @@ function writeSessionCache(source: string, snapshot: SportsDataSnapshot): void {
 }
 
 /* -------------------------------------------------------------------------- */
+/*            Última jornada con cuotas reales (localStorage, 36 h)           */
+/* -------------------------------------------------------------------------- */
+
+interface LastGoodEntry {
+  version: 1
+  savedAt: string
+  selections: ParleyLeg[]
+}
+
+/** Guarda solo las cuotas reales recién consultadas (no la copia de respaldo). */
+function writeLastGood(snapshot: SportsDataSnapshot): void {
+  if (snapshot.cuotasEnCache) return
+  const real = snapshot.selections.filter((selection) => selection.esDatoReal && selection.inicio)
+  if (real.length === 0) return
+  try {
+    const entry: LastGoodEntry = { version: 1, savedAt: snapshot.fetchedAt, selections: real }
+    window.localStorage.setItem(LAST_GOOD_STORAGE_KEY, JSON.stringify(entry))
+  } catch {
+    // Sin espacio o sin localStorage: se sigue sin esta copia.
+  }
+}
+
+/**
+ * Si la API (y el Worker) no dan cuotas, recupera las últimas reales de este
+ * dispositivo: solo partidos por jugar de hoy o mañana (hora de Colombia),
+ * marcados como cuota guardada. Nunca se inventan cuotas.
+ */
+function lastGoodSnapshot(failed: SportsDataSnapshot, now = Date.now()): SportsDataSnapshot | null {
+  try {
+    const raw = window.localStorage.getItem(LAST_GOOD_STORAGE_KEY)
+    if (!raw) return null
+    const entry = JSON.parse(raw) as Partial<LastGoodEntry>
+    if (entry.version !== 1 || typeof entry.savedAt !== 'string' || !Array.isArray(entry.selections)) return null
+    const savedAt = Date.parse(entry.savedAt)
+    if (!Number.isFinite(savedAt) || now - savedAt > LAST_GOOD_MAX_AGE_MS) return null
+    const window_ = selectionWindow(now)
+    const legs = entry.selections.filter((selection) => {
+      const start = Date.parse(selection.inicio ?? '')
+      return selection.esDatoReal && Number.isFinite(start) && start >= window_.from && start < window_.to
+    })
+    if (legs.length === 0) return null
+    const cached = legs.map((leg) => ({
+      ...leg,
+      cuotaEnCache: true,
+      cuotaGuardadaEn: leg.cuotaGuardadaEn ?? entry.savedAt,
+    })) as ParleyLeg[]
+    const reason = (failed.motivo ?? '').replace(/;?\s*no hay cuotas (reales|guardadas de hoy ni mañana)\.?$/i, '')
+    const { selections } = mergeWithFallback(cached)
+    return withCacheInfo(
+      buildSnapshot(selections, cached.length, cachedOddsMotivo(entry.savedAt, reason || null), failed.peticionesRestantes),
+      entry.savedAt,
+    )
+  } catch {
+    return null
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /*                                API pública                                 */
 /* -------------------------------------------------------------------------- */
 
@@ -1067,12 +1229,8 @@ export function loadSportsData(
   }
 
   const config = readConfig()
-  if (!config.apiKey || !config.apiUrl) {
-    const snapshot = fallbackSnapshot(
-      !config.apiKey
-        ? 'Sin VITE_SPORTS_API_KEY no hay cuotas reales.'
-        : 'Sin VITE_SPORTS_API_URL no hay cuotas reales.',
-    )
+  if (config.mode === 'off') {
+    const snapshot = fallbackSnapshot('Cuotas de The Odds API desactivadas (VITE_ODDS_PROXY_URL=off).')
     memoryCache = { snapshot, expiresAt: Number.POSITIVE_INFINITY }
     return Promise.resolve(snapshot)
   }
@@ -1087,22 +1245,29 @@ export function loadSportsData(
     }
   }
 
-  const request = isOddsApi(config.apiUrl)
-    ? fetchOddsApiSnapshot(config)
-    : fetchGenericSnapshot(config)
+  // "Actualizar" vuelve a intentar aunque hubiera un bloqueo por cuota: el
+  // Worker sigue protegiendo los créditos con su propio bloqueo.
+  if (options.force) clearOddsBlock()
+  const request = config.mode === 'odds-proxy' ? fetchOddsApiSnapshot() : fetchGenericSnapshot(config)
 
   pendingSnapshot = request
     .catch(() =>
       fallbackSnapshot('No fue posible procesar la respuesta; no hay cuotas reales.'),
     )
-    .then((snapshot) => {
-      const live = snapshot.realCount > 0
+    .then((result) => {
+      // Sin cuotas: la última jornada real guardada en este dispositivo, si sirve.
+      const snapshot = result.realCount > 0 ? result : (lastGoodSnapshot(result) ?? result)
+      const live = snapshot.realCount > 0 && !snapshot.cuotasEnCache
       memoryCache = {
         snapshot,
-        expiresAt: Date.now() + (live ? CACHE_TTL_MS : FALLBACK_RETRY_MS),
+        expiresAt:
+          Date.now() + (live ? CACHE_TTL_MS : snapshot.cuotasEnCache ? CACHED_ODDS_RETRY_MS : FALLBACK_RETRY_MS),
       }
-      // Solo se guardan en la sesión las respuestas con cuotas reales.
-      if (live) writeSessionCache(source, snapshot)
+      // Solo se guardan las respuestas con cuotas reales recién consultadas.
+      if (live) {
+        writeSessionCache(source, snapshot)
+        writeLastGood(snapshot)
+      }
       return snapshot
     })
     .finally(() => {

@@ -90,6 +90,13 @@ export interface ParleyLeg {
    * puede editar. Siempre va con cuotaManual y nunca es esDatoReal.
    */
   cuotaEstimada?: boolean
+  /**
+   * Cuota real de la API, pero tomada de la copia guardada (sin créditos o
+   * sin respuesta de la API): puede haber cambiado en la casa de apuestas.
+   */
+  cuotaEnCache?: boolean
+  /** Cuándo se guardó esa cuota (ISO), si viene de la copia guardada. */
+  cuotaGuardadaEn?: string
   /** ID del evento en la fuente (The Odds API) para buscar su resultado final. */
   eventoId?: string
   /** Clave de la liga en la fuente (p. ej. soccer_epl) para consultar marcadores. */

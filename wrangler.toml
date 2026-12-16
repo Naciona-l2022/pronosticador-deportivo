@@ -1,17 +1,36 @@
-# Despliegue de GanaPlay en Cloudflare Workers (archivos estáticos).
-# El sitio es 100% estático: Vite genera la carpeta `dist` y Cloudflare la sirve.
+# Despliegue de GanaPlay en Cloudflare Workers.
 #
 #   npm run build          -> genera ./dist
-#   npx wrangler deploy    -> publica ./dist (o usa `npm run deploy`)
+#   npx wrangler deploy    -> publica ./dist + el Worker (o usa `npm run deploy`)
 #
-# Las variables VITE_SPORTS_API_KEY y VITE_SPORTS_API_URL se incrustan en el
-# bundle durante `npm run build`. Defínelas en .env.local o en el entorno de
-# build (por ejemplo, Workers Builds), no como variables de ejecución del Worker.
+# El Worker (worker/index.ts) atiende solo /api/odds/* como intermediario de
+# The Odds API; el resto de rutas sirve los archivos estáticos de ./dist.
+#
+# La clave de The Odds API vive SOLO en el servidor, como secreto:
+#   npx wrangler secret put ODDS_API_KEY
+# En local (wrangler dev) se lee de .dev.vars (ignorado por git):
+#   ODDS_API_KEY=tu_clave
+#
+# Claves de respaldo opcionales (también secretos): si la principal responde
+# sin créditos, clave inválida o 429, el Worker usa la siguiente.
+#   npx wrangler secret put ODDS_API_KEY_2
+#   npx wrangler secret put ODDS_API_KEY_3
+#   npx wrangler secret put ODDS_API_KEYS   (varias, separadas por comas)
 
 name = "pronosticador-pro"
+main = "worker/index.ts"
 compatibility_date = "2026-12-01"
 
 [assets]
 directory = "./dist"
+binding = "ASSETS"
 # Cualquier ruta desconocida devuelve index.html (comportamiento de SPA).
 not_found_handling = "single-page-application"
+# Solo /api/* pasa primero por el Worker; lo demás se sirve directo.
+run_worker_first = ["/api/*"]
+
+# Caché compartida persistente: respuestas de The Odds API (odds:<consulta>) y
+# bloqueo por créditos agotados, compartidos entre todas las ubicaciones.
+[[kv_namespaces]]
+binding = "ODDS_CACHE"
+id = "e515524e191944b18b50421e6746722e"

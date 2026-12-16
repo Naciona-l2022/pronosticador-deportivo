@@ -174,9 +174,21 @@ export function ParleyLegItem({ leg, index, matchState = null }: ParleyLegItemPr
                     ? 'border-amber-400/25 bg-amber-400/10 text-amber-200'
                     : 'border-line/80 bg-white/[0.03] text-slate-400'
               }`}
-              title={`Origen de la cuota: ${leg.fuenteDato}`}
+              title={
+                leg.esDatoReal && leg.cuotaEnCache
+                  ? 'Cuota real de la API guardada en caché: puede haber cambiado en la casa de apuestas'
+                  : `Origen de la cuota: ${leg.fuenteDato}`
+              }
             >
-              {leg.esDatoReal ? 'Cuota real' : leg.cuotaEstimada ? 'Cuota estimada' : leg.cuotaManual ? 'Cuota manual' : 'Respaldo'}
+              {leg.esDatoReal
+                ? leg.cuotaEnCache
+                  ? 'Cuota en caché'
+                  : 'Cuota real'
+                : leg.cuotaEstimada
+                  ? 'Cuota estimada'
+                  : leg.cuotaManual
+                    ? 'Cuota manual'
+                    : 'Respaldo'}
             </span>
           </div>
 

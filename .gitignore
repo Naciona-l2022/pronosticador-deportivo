@@ -30,3 +30,7 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Secretos locales de wrangler dev
+.dev.vars
+.dev.vars.*

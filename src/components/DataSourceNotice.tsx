@@ -27,17 +27,31 @@ export function DataSourceNotice({
   const hasReal = realCount > 0
   const fetchedAt = formatFetchedAt(snapshot?.fetchedAt)
 
-  const label = loading && !snapshot ? 'Consultando API' : hasReal ? 'Cuotas reales' : 'Sin cuotas reales'
+  // Cuotas reales tomadas de la copia guardada (sin créditos o sin respuesta de la API).
+  const cached = hasReal && Boolean(snapshot?.cuotasEnCache)
+
+  const label =
+    loading && !snapshot
+      ? 'Consultando API'
+      : cached
+        ? 'Cuotas en caché'
+        : hasReal
+          ? 'Cuotas reales'
+          : 'Sin cuotas · cuota manual'
 
   const chipClass =
-    hasReal && !loading
+    hasReal && !loading && !cached
       ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300'
-      : 'border-amber-400/30 bg-amber-400/10 text-amber-300'
+      : cached && !loading
+        ? 'border-sky-400/30 bg-sky-400/10 text-sky-300'
+        : 'border-amber-400/30 bg-amber-400/10 text-amber-300'
 
   const detail = loading
     ? 'Consultando la fuente deportiva…'
     : snapshot
-      ? snapshot.motivo ?? `${realCount} selecciones con cuotas reales de la API.`
+      ? hasReal
+        ? (snapshot.motivo ?? `${realCount} selecciones con cuotas reales de la API.`)
+        : `${snapshot.motivo ?? 'Sin cuotas de la API.'} En "Armar parley" puedes agregar partidos de la agenda o escribir uno, con la cuota de tu casa.`
       : 'Sin datos de la API todavía.'
 
   return (
@@ -50,7 +64,7 @@ export function DataSourceNotice({
       >
         <span
           className={`h-1.5 w-1.5 rounded-full ${
-            hasReal ? 'bg-emerald-400' : 'bg-amber-400'
+            cached ? 'bg-sky-400' : hasReal ? 'bg-emerald-400' : 'bg-amber-400'
           }`}
           aria-hidden="true"
         />

@@ -156,7 +156,10 @@ export function ParleyBuilder({
   // Filtros libres del listado: un mercado concreto y/o un equipo.
   const [marketFilter, setMarketFilter] = useState<Market | 'todos'>('todos')
   const [teamFilter, setTeamFilter] = useState('')
-  const [freeOpen, setFreeOpen] = useState(false)
+  // null = automático: abierto si no hay ningún partido que listar (sin
+  // esperar a la agenda, que puede tardar o fallar sin conexión).
+  const [freeOpenChoice, setFreeOpen] = useState<boolean | null>(null)
+  const freeOpen = freeOpenChoice ?? visibleSelections.length === 0
   const teams = useMemo(
     () =>
       [...new Set(visibleSelections.flatMap(({ selection }) => eventTeams(selection.event)))].sort((a, b) =>
@@ -321,8 +324,10 @@ export function ParleyBuilder({
       } y una cuota total de ${formatOdds(calculation.totalOdds)}: nivel ${
         RISK_META[level].shortLabel
       }${fitNote ? ' (tramo más cercano)' : ''}. ${
-        resolvedLegs.every((leg) => leg.esDatoReal)
+        resolvedLegs.every((leg) => leg.esDatoReal && !leg.cuotaEnCache)
           ? 'Cuotas reales de la API al momento de armarlo: pueden cambiar en la casa de apuestas.'
+          : resolvedLegs.every((leg) => leg.esDatoReal)
+            ? 'Cuotas reales de la API guardadas en caché (sin créditos en ese momento): confírmalas en tu casa de apuestas.'
           : resolvedLegs.some((leg) => leg.cuotaEstimada)
             ? 'Incluye cuotas estimadas (Atajadas del Arquero) o escritas a mano, no de la API: revisa cada pata antes de asumir el riesgo.'
             : 'Incluye cuotas escritas a mano: revisa cada pata antes de asumir el riesgo.'
@@ -412,6 +417,15 @@ export function ParleyBuilder({
                 {agendaCount > 0 ? ` · ${agendaCount} de la agenda con cuota editable` : ''}
                 {agenda.loading ? ' · cargando agenda…' : ''}
               </p>
+              {realCount === 0 && agendaCount === 0 ? (
+                <p className="mt-1.5 rounded-lg border border-amber-400/20 bg-amber-400/[0.05] px-2.5 py-1.5 text-[10.5px] leading-snug text-amber-100/90">
+                  {agenda.loading
+                    ? 'Sin cuotas de la API por ahora; buscando partidos en la agenda. Mientras tanto, usa'
+                    : 'Sin cuotas de la API ni partidos de la agenda ahora. Usa'}{' '}
+                  «Mercado libre» para escribir el partido y la cuota de tu casa en cualquier
+                  mercado: la cuota total, el retorno y el nivel se calculan al instante.
+                </p>
+              ) : null}
               {realCount === 0 && agendaCount > 0 ? (
                 <p className="mt-1.5 rounded-lg border border-amber-400/20 bg-amber-400/[0.05] px-2.5 py-1.5 text-[10.5px] leading-snug text-amber-100/90">
                   La API de cuotas no está entregando cuotas ahora (sin créditos o sin mercados). Se
@@ -491,7 +505,7 @@ export function ParleyBuilder({
               <div className="mt-2 rounded-xl border border-white/[0.08] bg-white/[0.02]">
                 <button
                   type="button"
-                  onClick={() => setFreeOpen((current) => !current)}
+                  onClick={() => setFreeOpen(!freeOpen)}
                   aria-expanded={freeOpen}
                   className="flex w-full items-center gap-2 px-2.5 py-2 text-left focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none"
                 >
@@ -499,7 +513,7 @@ export function ParleyBuilder({
                   <span className="min-w-0 flex-1">
                     <span className="block text-[12px] font-semibold text-white">Mercado libre</span>
                     <span className="block truncate text-[10.5px] text-slate-400">
-                      Cualquier mercado y equipo · incluye Atajadas del Arquero
+                      Cualquier mercado y equipo · o escribe el partido y su cuota
                     </span>
                   </span>
                   <ChevronDownIcon className={`h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform ${freeOpen ? 'rotate-180' : ''}`} />
@@ -508,6 +522,7 @@ export function ParleyBuilder({
                   <div className="border-t border-white/[0.06] p-2.5">
                     <FreeMarketPanel
                       selections={visibleSelections.map(({ selection }) => selection)}
+                      sports={visibleSports}
                       team={activeTeam}
                       selectedIds={selectedIds}
                       onAdd={addSelection}
@@ -592,7 +607,14 @@ export function ParleyBuilder({
                                 <span className="truncate">
                                   {selection.market} · {selection.line}
                                 </span>
-                                {selection.esDatoReal ? (
+                                {selection.esDatoReal && selection.cuotaEnCache ? (
+                                  <span
+                                    className="ml-auto shrink-0 rounded border border-sky-400/25 bg-sky-400/10 px-1 py-px text-[10px] font-semibold whitespace-nowrap text-sky-300"
+                                    title="Cuota real de la API guardada en caché (sin créditos): puede haber cambiado, edítala en el ticket"
+                                  >
+                                    Caché · editable
+                                  </span>
+                                ) : selection.esDatoReal ? (
                                   <span
                                     className="ml-auto shrink-0 rounded border border-emerald-400/25 bg-emerald-400/10 px-1 py-px text-[10px] font-semibold whitespace-nowrap text-emerald-300"
                                     title="Cuota real de The Odds API (mediana entre casas)"
@@ -693,7 +715,11 @@ export function ParleyBuilder({
                         <p className="text-[10.5px] leading-snug break-words text-slate-400">
                           {leg.event} · {leg.market} {leg.line}
                         </p>
-                        {leg.cuotaEstimada ? (
+                        {leg.esDatoReal && leg.cuotaEnCache ? (
+                          <p className="text-[10px] leading-snug text-sky-300/90" title="Cuota real guardada en caché">
+                            Cuota en caché · confírmala con tu casa
+                          </p>
+                        ) : leg.cuotaEstimada ? (
                           <p className="text-[10px] leading-snug text-sky-300/90" title="Referencia estimada: no viene de la API">
                             Cuota estimada · edítala con la de tu casa
                           </p>

@@ -25,6 +25,7 @@ import { parseEvent } from '../utils/matches'
 import { DAY_MS, addDays, bogotaDateKey, bogotaMidnight, weekDays, weekRange } from '../utils/week'
 import { fetchLiveDay, hasLiveFeed, inferLeagueKey, type LiveGame } from './liveScoreService'
 import { sportsDbGet } from './sportsDbClient'
+import { currentOddsBlock, lastOddsRemaining, oddsProxyEnabled, oddsProxyGet } from './oddsProxy'
 
 /* ------------------------------------------------------------------ */
 /* Tipos públicos                                                      */
@@ -211,7 +212,6 @@ const LIVE_WINDOW_MS: Record<Sport, number> = {
   tenis: 5 * 60 * MIN,
 }
 const ODDS_SCORES_DAYS = 3
-const REQUEST_TIMEOUT_MS = 8000
 const SAME_MATCH_WINDOW_MS = 18 * 60 * MIN
 
 interface CacheEntry {
@@ -241,11 +241,12 @@ function writeCache(key: string, data: unknown, ttl: number) {
   }
 }
 
-function oddsConfig(): { apiKey: string; apiUrl: string } | null {
-  const apiKey = (import.meta.env.VITE_SPORTS_API_KEY ?? '').trim()
-  const apiUrl = (import.meta.env.VITE_SPORTS_API_URL ?? '').trim().replace(/\/+$/, '')
-  if (!apiKey || !apiUrl || !/the-odds-api\.com/i.test(apiUrl)) return null
-  return { apiKey, apiUrl }
+/**
+ * The Odds API va siempre por el Worker (/api/odds): la clave está en el
+ * servidor. Devuelve null si el intermediario está desactivado.
+ */
+function oddsConfig(): { proxy: true } | null {
+  return oddsProxyEnabled() ? { proxy: true } : null
 }
 
 let lastRemaining: number | null = null
@@ -257,8 +258,7 @@ async function oddsGet(
   /** 'soft': ignora la caché solo si tiene más de 60 s (cuida los créditos). */
   force: boolean | 'soft',
 ): Promise<{ data: unknown; fromCache: boolean } | null> {
-  const config = oddsConfig()
-  if (!config) return null
+  if (!oddsConfig()) return null
   const query = new URLSearchParams(params)
   const cacheKey = `odds:${path}?${query.toString()}`
   if (force !== true) {
@@ -266,20 +266,10 @@ async function oddsGet(
     if (cached !== undefined) return { data: cached, fromCache: true }
   }
 
-  const url = new URL(`${config.apiUrl}/${path}`)
-  query.forEach((value, key) => url.searchParams.set(key, value))
-  url.searchParams.set('apiKey', config.apiKey)
-
-  const controller = new AbortController()
-  const timeout = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS)
   try {
-    const response = await fetch(url, { signal: controller.signal })
-    const remaining = Number(response.headers.get('x-requests-remaining'))
-    if (response.headers.has('x-requests-remaining') && Number.isFinite(remaining)) {
-      lastRemaining = remaining
-    }
-    if (!response.ok) throw new Error(`HTTP ${response.status}`)
-    const data = (await response.json()) as unknown
+    // Con bloqueo (sin créditos o clave inválida) solo se pide lo guardado en
+    // el Worker: nunca gasta créditos y aprovecha lo que ya consultaron otros.
+    const { data } = await oddsProxyGet(path, params, { cacheOnly: currentOddsBlock() !== null })
     writeCache(cacheKey, data, ttl)
     return { data, fromCache: false }
   } catch {
@@ -287,7 +277,9 @@ async function oddsGet(
     const stale = readCache(cacheKey, true)
     return stale === undefined ? null : { data: stale, fromCache: true }
   } finally {
-    window.clearTimeout(timeout)
+    const remaining = lastOddsRemaining()
+    if (remaining !== null) lastRemaining = remaining
+    if (currentOddsBlock()?.code === 'OUT_OF_USAGE_CREDITS') lastRemaining = 0
   }
 }
 
@@ -984,7 +976,7 @@ async function loadLeagueCatalog(
         label: 'The Odds API',
         state: 'skipped',
         message:
-          'Sin VITE_SPORTS_API_KEY: la agenda sale solo de TheSportsDB (sin tenis ni marcador en directo).',
+          'Sin el intermediario de cuotas (/api/odds): la agenda sale solo de TheSportsDB (sin tenis ni marcador en directo).',
       },
     }
   }

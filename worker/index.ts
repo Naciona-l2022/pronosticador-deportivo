@@ -1,0 +1,610 @@
+/**
+ * Worker de GanaPlay: sirve la app (assets de ./dist) y hace de intermediario
+ * para The Odds API en /api/odds/*.
+ *
+ * - La clave vive solo en el servidor (secreto ODDS_API_KEY); el navegador
+ *   nunca la ve.
+ * - Caché compartida para todos los usuarios (memoria del isolate + Cache API
+ *   + KV opcional ODDS_CACHE): una misma consulta gasta créditos una sola vez
+ *   por intervalo, no una vez por visitante.
+ * - Solo se permiten las rutas y parámetros que usa la app (nadie puede usar
+ *   este Worker para gastar créditos con consultas arbitrarias).
+ * - Detecta OUT_OF_USAGE_CREDITS e INVALID_KEY: con créditos agotados deja de
+ *   consultar /odds y /scores (cuestan créditos) hasta el próximo chequeo.
+ * - Claves de respaldo (ODDS_API_KEY_2, ODDS_API_KEY_3, ODDS_API_KEYS): si una
+ *   clave responde 401/402/429 o se queda sin saldo, se prueba la siguiente.
+ * - Copia de respaldo de 36 h por consulta: si ninguna clave puede responder,
+ *   se sirven los últimos partidos/cuotas guardados (x-ganaplay-cache: STALE).
+ * - Modo "solo caché" (cabecera x-ganaplay-mode: cache-only): responde con lo
+ *   guardado y nunca consulta a la API (no gasta créditos).
+ */
+
+/* ------------------------------------------------------------------ */
+/* Tipos mínimos del runtime de Workers (sin dependencias extra)       */
+/* ------------------------------------------------------------------ */
+
+interface KVNamespace {
+  get(key: string): Promise<string | null>
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>
+}
+
+interface AssetsBinding {
+  fetch(request: Request): Promise<Response>
+}
+
+interface ExecutionContext {
+  waitUntil(promise: Promise<unknown>): void
+}
+
+export interface Env {
+  ASSETS: AssetsBinding
+  /** Secreto: `npx wrangler secret put ODDS_API_KEY`. */
+  ODDS_API_KEY?: string
+  /** Claves de respaldo opcionales (secretos), en orden de uso. */
+  ODDS_API_KEY_2?: string
+  ODDS_API_KEY_3?: string
+  /** Más claves de respaldo, separadas por comas (secreto). */
+  ODDS_API_KEYS?: string
+  /** Opcional: base de The Odds API (por defecto https://api.the-odds-api.com/v4). */
+  ODDS_API_URL?: string
+  /** Opcional (recomendado en workers.dev): KV para la caché compartida. */
+  ODDS_CACHE?: KVNamespace
+}
+
+declare const caches: { default: Cache }
+
+/* ------------------------------------------------------------------ */
+/* Reglas                                                              */
+/* ------------------------------------------------------------------ */
+
+const DEFAULT_UPSTREAM = 'https://api.the-odds-api.com/v4'
+const PREFIX = '/api/odds/'
+
+/** Clave de liga de The Odds API (p. ej. soccer_spain_copa_del_rey). */
+const SPORT_KEY = '[a-z0-9_]{2,80}'
+
+interface Route {
+  pattern: RegExp
+  /** Segundos de caché compartida. */
+  ttl: number
+  /** true si el endpoint descuenta créditos. */
+  costly: boolean
+  params: string[]
+}
+
+const ROUTES: Route[] = [
+  { pattern: /^sports$/, ttl: 60 * 60, costly: false, params: ['all'] },
+  {
+    pattern: new RegExp(`^sports/${SPORT_KEY}/events$`),
+    ttl: 15 * 60,
+    costly: false,
+    params: ['commenceTimeFrom', 'commenceTimeTo', 'dateFormat'],
+  },
+  {
+    pattern: new RegExp(`^sports/${SPORT_KEY}/odds$`),
+    ttl: 20 * 60,
+    costly: true,
+    params: ['regions', 'markets', 'oddsFormat', 'dateFormat', 'commenceTimeFrom', 'commenceTimeTo'],
+  },
+  {
+    pattern: new RegExp(`^sports/${SPORT_KEY}/scores$`),
+    ttl: 15 * 60,
+    costly: true,
+    params: ['daysFrom', 'dateFormat'],
+  },
+]
+
+/** Valores permitidos (limitan el costo de cada consulta). */
+const ALLOWED_VALUES: Record<string, RegExp> = {
+  all: /^(true|false)$/,
+  regions: /^(eu|us|uk|au)(,(eu|us|uk|au)){0,1}$/,
+  markets: /^(h2h|totals|spreads)(,(h2h|totals|spreads)){0,2}$/,
+  oddsFormat: /^(decimal|american)$/,
+  dateFormat: /^(iso|unix)$/,
+  commenceTimeFrom: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/,
+  commenceTimeTo: /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/,
+  daysFrom: /^[1-3]$/,
+}
+
+/** Con créditos agotados se vuelve a probar cada 30 min (por si se recargan). */
+const OUT_OF_CREDITS_TTL = 30 * 60
+/** Clave inválida: se vuelve a probar cada 10 min (por si se corrige el secreto). */
+const INVALID_KEY_TTL = 10 * 60
+/** Un error de red o 5xx se recuerda 60 s para no repetir la consulta en ráfaga. */
+const ERROR_TTL = 60
+/** 429 (límite de frecuencia): esa clave descansa 60 s y se usa la siguiente. */
+const RATE_LIMIT_TTL = 60
+/** Bloque de redondeo del inicio de la ventana de partidos. */
+const WINDOW_SLOT_MS = 15 * 60 * 1000
+/** Copia de respaldo: últimos partidos/cuotas buenos de cada consulta (36 h). */
+const STALE_TTL = 36 * 60 * 60
+/** Estados que indican que la API no pudo responder (no que la consulta sea mala). */
+const UNAVAILABLE_STATUS = new Set([401, 402, 429, 500, 502, 503, 504])
+
+type QuotaCode = 'OUT_OF_USAGE_CREDITS' | 'INVALID_KEY' | 'RATE_LIMITED'
+
+interface QuotaBlock {
+  code: QuotaCode
+  until: number
+  message: string
+}
+
+interface CachedBody {
+  status: number
+  body: string
+  remaining: string | null
+  used: string | null
+  savedAt: number
+  expiresAt: number
+}
+
+/* ------------------------------------------------------------------ */
+/* Estado del isolate (complementa la caché persistente)               */
+/* ------------------------------------------------------------------ */
+
+const memory = new Map<string, CachedBody>()
+const inFlight = new Map<string, Promise<CachedBody>>()
+/** Bloqueos por clave, identificada por un hash corto (nunca por la clave). */
+const keyBlocks = new Map<string, QuotaBlock>()
+const lastQuota = new Map<string, { remaining: string | null; used: string | null; at: number }>()
+const keyIds = new Map<string, string>()
+
+const QUOTA_KV_KEY = 'quota-block'
+const CACHE_ORIGIN = 'https://ganaplay-odds-cache.internal/'
+
+/* ------------------------------------------------------------------ */
+/* Utilidades                                                          */
+/* ------------------------------------------------------------------ */
+
+function json(status: number, payload: unknown, extra: Record<string, string> = {}): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      ...extra,
+    },
+  })
+}
+
+function errorResponse(status: number, code: string, message: string): Response {
+  return json(status, { error_code: code, message }, { 'x-ganaplay-error': code })
+}
+
+function quotaHeaders(entry: Pick<CachedBody, 'remaining' | 'used'>): Record<string, string> {
+  const headers: Record<string, string> = {}
+  if (entry.remaining !== null) headers['x-requests-remaining'] = entry.remaining
+  if (entry.used !== null) headers['x-requests-used'] = entry.used
+  return headers
+}
+
+/** Claves configuradas, en orden: principal y respaldos (sin duplicados). */
+function apiKeys(env: Env): string[] {
+  const list = [env.ODDS_API_KEY, env.ODDS_API_KEY_2, env.ODDS_API_KEY_3, ...(env.ODDS_API_KEYS ?? '').split(',')]
+    .map((key) => (key ?? '').trim())
+    .filter((key) => key.length > 0)
+  return [...new Set(list)]
+}
+
+/**
+ * Identificador de una clave: 12 caracteres de su SHA-256. Sirve para
+ * recordar su bloqueo aunque cambie el orden de las claves, sin revelarla.
+ */
+async function keyId(key: string): Promise<string> {
+  const known = keyIds.get(key)
+  if (known) return known
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key))
+  const id = [...new Uint8Array(digest)]
+    .slice(0, 6)
+    .map((byte) => byte.toString(16).padStart(2, '0'))
+    .join('')
+  keyIds.set(key, id)
+  return id
+}
+
+function blockKvKey(id: string): string {
+  return `${QUOTA_KV_KEY}:${id}`
+}
+
+async function readKeyBlock(env: Env, key: string): Promise<QuotaBlock | null> {
+  const now = Date.now()
+  const id = await keyId(key)
+  const local = keyBlocks.get(id)
+  if (local && local.until > now) return local
+  keyBlocks.delete(id)
+  if (!env.ODDS_CACHE) return null
+  try {
+    const raw = await env.ODDS_CACHE.get(blockKvKey(id))
+    const parsed = raw ? (JSON.parse(raw) as QuotaBlock) : null
+    if (parsed && parsed.until > now) {
+      keyBlocks.set(id, parsed)
+      return parsed
+    }
+  } catch {
+    // KV no disponible: se sigue con el estado en memoria.
+  }
+  return null
+}
+
+async function setKeyBlock(env: Env, ctx: ExecutionContext, key: string, block: QuotaBlock): Promise<void> {
+  const id = await keyId(key)
+  keyBlocks.set(id, block)
+  if (!env.ODDS_CACHE) return
+  const ttl = Math.max(60, Math.ceil((block.until - Date.now()) / 1000))
+  ctx.waitUntil(env.ODDS_CACHE.put(blockKvKey(id), JSON.stringify(block), { expirationTtl: ttl }).catch(() => {}))
+}
+
+function blockFor(code: QuotaCode, now: number): QuotaBlock {
+  switch (code) {
+    case 'OUT_OF_USAGE_CREDITS':
+      return { code, until: now + OUT_OF_CREDITS_TTL * 1000, message: 'Créditos de The Odds API agotados.' }
+    case 'INVALID_KEY':
+      return {
+        code,
+        until: now + INVALID_KEY_TTL * 1000,
+        message: 'La clave de The Odds API configurada en el servidor no es válida.',
+      }
+    default:
+      return { code, until: now + RATE_LIMIT_TTL * 1000, message: 'The Odds API limitó las peticiones (429).' }
+  }
+}
+
+/** ¿Puede esta clave atender la ruta? Sin créditos aún sirve para lo gratis. */
+function keyUsable(block: QuotaBlock | null, route: Route): boolean {
+  if (!block) return true
+  if (block.code === 'OUT_OF_USAGE_CREDITS') return !route.costly
+  return false
+}
+
+/** Bloqueo general: ninguna clave puede atender la ruta (el primero que aplique). */
+async function routeBlock(env: Env, keys: string[], route: Route): Promise<QuotaBlock | null> {
+  let first: QuotaBlock | null = null
+  for (const key of keys) {
+    const block = await readKeyBlock(env, key)
+    if (keyUsable(block, route)) return null
+    first ??= block
+  }
+  return first
+}
+
+/** Lee el error_code de The Odds API (viene en el cuerpo JSON). */
+function upstreamErrorCode(body: string): string | null {
+  try {
+    const parsed = JSON.parse(body) as { error_code?: unknown }
+    return typeof parsed.error_code === 'string' ? parsed.error_code : null
+  } catch {
+    return null
+  }
+}
+
+async function readCache(env: Env, key: string): Promise<CachedBody | null> {
+  const now = Date.now()
+  const local = memory.get(key)
+  if (local && local.expiresAt > now) return local
+
+  try {
+    const hit = await caches.default.match(new Request(CACHE_ORIGIN + encodeURIComponent(key)))
+    if (hit) {
+      const entry = (await hit.json()) as CachedBody
+      if (entry.expiresAt > now) {
+        memory.set(key, entry)
+        return entry
+      }
+    }
+  } catch {
+    // Cache API no disponible (p. ej. vista previa): se prueba KV.
+  }
+
+  if (env.ODDS_CACHE) {
+    try {
+      const raw = await env.ODDS_CACHE.get(`odds:${key}`)
+      const entry = raw ? (JSON.parse(raw) as CachedBody) : null
+      if (entry && entry.expiresAt > now) {
+        memory.set(key, entry)
+        return entry
+      }
+    } catch {
+      // KV no disponible.
+    }
+  }
+  return null
+}
+
+function writeCache(env: Env, ctx: ExecutionContext, key: string, entry: CachedBody): void {
+  memory.set(key, entry)
+  if (memory.size > 300) memory.delete(memory.keys().next().value as string)
+  const ttl = Math.max(60, Math.ceil((entry.expiresAt - Date.now()) / 1000))
+  const response = new Response(JSON.stringify(entry), {
+    headers: { 'content-type': 'application/json', 'cache-control': `public, max-age=${ttl}` },
+  })
+  ctx.waitUntil(caches.default.put(new Request(CACHE_ORIGIN + encodeURIComponent(key)), response).catch(() => {}))
+  if (env.ODDS_CACHE) {
+    ctx.waitUntil(env.ODDS_CACHE.put(`odds:${key}`, JSON.stringify(entry), { expirationTtl: ttl }).catch(() => {}))
+  }
+}
+
+/**
+ * Clave de la copia de respaldo: la consulta sin la ventana de fechas, para
+ * que siga sirviendo aunque la ventana avance. Los partidos ya empezados los
+ * descarta la app al leerla.
+ */
+function staleKey(path: string, query: URLSearchParams): string {
+  const rest = new URLSearchParams(query)
+  rest.delete('commenceTimeFrom')
+  rest.delete('commenceTimeTo')
+  return `stale|${path}?${rest.toString()}`
+}
+
+/** Solo se guarda copia de respaldo de partidos y cuotas (no de marcadores). */
+function keepsStale(path: string): boolean {
+  return !path.endsWith('/scores')
+}
+
+function staleResponse(entry: CachedBody, reason: string): Response {
+  return new Response(entry.body, {
+    status: 200,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-ganaplay-cache': 'STALE',
+      'x-ganaplay-saved-at': new Date(entry.savedAt).toISOString(),
+      'x-ganaplay-cache-age': String(Math.round((Date.now() - entry.savedAt) / 1000)),
+      'x-ganaplay-error': reason,
+    },
+  })
+}
+
+/* ------------------------------------------------------------------ */
+/* Proxy                                                               */
+/* ------------------------------------------------------------------ */
+
+async function fetchWithKey(
+  env: Env,
+  path: string,
+  query: URLSearchParams,
+  key: string,
+): Promise<{ status: number; body: string; remaining: string | null; used: string | null }> {
+  const base = (env.ODDS_API_URL || DEFAULT_UPSTREAM).replace(/\/+$/, '')
+  const url = new URL(`${base}/${path}`)
+  query.forEach((value, name) => url.searchParams.set(name, value))
+  url.searchParams.set('apiKey', key)
+  try {
+    const response = await fetch(url.toString(), { headers: { accept: 'application/json' } })
+    const body = await response.text()
+    return {
+      status: response.status,
+      // Sin la clave en el cuerpo (por si la API la repitiera).
+      body: response.ok ? body : body.split(key).join('***'),
+      remaining: response.headers.get('x-requests-remaining'),
+      used: response.headers.get('x-requests-used'),
+    }
+  } catch {
+    return {
+      status: 502,
+      body: JSON.stringify({ error_code: 'UPSTREAM_UNREACHABLE', message: 'No se pudo conectar con The Odds API.' }),
+      remaining: null,
+      used: null,
+    }
+  }
+}
+
+/** Código de cuota de una respuesta fallida (o null si no es un problema de la clave). */
+function failedKeyCode(status: number, body: string): QuotaCode | null {
+  const code = upstreamErrorCode(body)
+  if (code === 'OUT_OF_USAGE_CREDITS' || code === 'INVALID_KEY') return code
+  if (status === 402) return 'OUT_OF_USAGE_CREDITS'
+  if (status === 401) return 'INVALID_KEY'
+  if (status === 429) return 'RATE_LIMITED'
+  return null
+}
+
+/**
+ * Consulta The Odds API probando las claves en orden: la que responde por
+ * cuota (401/402/429 o sin saldo) queda bloqueada y se pasa a la siguiente.
+ */
+async function fetchUpstream(
+  env: Env,
+  ctx: ExecutionContext,
+  path: string,
+  query: URLSearchParams,
+  route: Route,
+): Promise<CachedBody> {
+  const keys = apiKeys(env)
+  let last: CachedBody | null = null
+
+  for (const key of keys) {
+    if (!keyUsable(await readKeyBlock(env, key), route)) continue
+    const now = Date.now()
+    const result = await fetchWithKey(env, path, query, key)
+    if (result.remaining !== null || result.used !== null) {
+      lastQuota.set(await keyId(key), { remaining: result.remaining, used: result.used, at: now })
+    }
+
+    if (result.status === 200) {
+      // Última unidad gastada: esta clave deja de usarse para lo que cuesta.
+      if (result.remaining !== null && Number(result.remaining) <= 0) {
+        await setKeyBlock(env, ctx, key, blockFor('OUT_OF_USAGE_CREDITS', now))
+      }
+      const entry: CachedBody = { ...result, status: 200, savedAt: now, expiresAt: now + route.ttl * 1000 }
+      writeCache(env, ctx, `${path}?${query.toString()}`, entry)
+      if (keepsStale(path)) writeCache(env, ctx, staleKey(path, query), { ...entry, expiresAt: now + STALE_TTL * 1000 })
+      return entry
+    }
+
+    const ttl = result.status === 404 || result.status === 422 ? route.ttl : ERROR_TTL
+    last = { ...result, savedAt: now, expiresAt: now + ttl * 1000 }
+    const code = failedKeyCode(result.status, result.body)
+    // 404/422/5xx no dependen de la clave: no tiene sentido probar otra.
+    if (!code) return last
+    await setKeyBlock(env, ctx, key, blockFor(code, now))
+  }
+
+  if (last) return last
+  const block = await routeBlock(env, keys, route)
+  const code = block?.code ?? 'OUT_OF_USAGE_CREDITS'
+  const now = Date.now()
+  return {
+    status: code === 'INVALID_KEY' ? 401 : code === 'RATE_LIMITED' ? 429 : 402,
+    body: JSON.stringify({ error_code: code, message: block?.message ?? 'Sin claves disponibles.' }),
+    remaining: null,
+    used: null,
+    savedAt: now,
+    expiresAt: now + ERROR_TTL * 1000,
+  }
+}
+
+async function handleOdds(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+  if (request.method !== 'GET') return errorResponse(405, 'METHOD_NOT_ALLOWED', 'Solo se permite GET.')
+  const url = new URL(request.url)
+  const path = url.pathname.slice(PREFIX.length).replace(/\/+$/, '')
+
+  // Estado de la cuota para la app (no consulta a The Odds API).
+  if (path === 'status') {
+    const keys = apiKeys(env)
+    const costly = ROUTES[2]
+    const block = await routeBlock(env, keys, costly)
+    const slots = await Promise.all(
+      keys.map(async (key, index) => {
+        const keyBlock = await readKeyBlock(env, key)
+        const quota = lastQuota.get(await keyId(key))
+        return {
+          slot: index + 1,
+          blocked: keyBlock ? { code: keyBlock.code, until: new Date(keyBlock.until).toISOString() } : null,
+          remaining: quota?.remaining ?? null,
+          used: quota?.used ?? null,
+        }
+      }),
+    )
+    return json(200, {
+      configured: keys.length > 0,
+      keys: slots,
+      blocked:
+        keys.length > 0 && block
+          ? { code: block.code, until: new Date(block.until).toISOString(), message: block.message }
+          : null,
+      remaining: slots[0]?.remaining ?? null,
+      used: slots[0]?.used ?? null,
+      sharedCache: env.ODDS_CACHE ? 'kv+cache' : 'cache',
+    })
+  }
+
+  const route = ROUTES.find((item) => item.pattern.test(path))
+  if (!route) return errorResponse(404, 'ROUTE_NOT_ALLOWED', 'Ruta no permitida.')
+  const keys = apiKeys(env)
+  const cacheOnly = request.headers.get('x-ganaplay-mode') === 'cache-only'
+
+  // Parámetros normalizados (ordenados) y validados: nada fuera de la lista.
+  const query = new URLSearchParams()
+  const names = [...new Set([...url.searchParams.keys()])].filter((name) => name !== 'apiKey').sort()
+  for (const name of names) {
+    const value = url.searchParams.get(name) ?? ''
+    if (!route.params.includes(name) || !(ALLOWED_VALUES[name]?.test(value) ?? true)) {
+      return errorResponse(400, 'PARAM_NOT_ALLOWED', `Parámetro no permitido: ${name}`)
+    }
+    query.set(name, value)
+  }
+  // Inicio de la ventana redondeado a 15 min: la hora exacta cambiaría la
+  // clave en cada consulta y anularía la caché compartida.
+  const from = query.get('commenceTimeFrom')
+  if (from) {
+    const floored = Math.floor(Date.parse(from) / WINDOW_SLOT_MS) * WINDOW_SLOT_MS
+    query.set('commenceTimeFrom', new Date(floored).toISOString().replace(/\.\d{3}Z$/, 'Z'))
+  }
+  const key = `${path}?${query.toString()}`
+
+  // Copia de respaldo (partidos/cuotas de las últimas 36 h) para cuando la API no responde.
+  const stale = async () => (keepsStale(path) ? readCache(env, staleKey(path, query)) : null)
+
+  const cached = await readCache(env, key)
+  // Error reciente de la API (guardado 60 s): mejor la copia de respaldo, si la hay.
+  if (cached && cached.status !== 200 && UNAVAILABLE_STATUS.has(cached.status)) {
+    const copy = await stale()
+    if (copy) return staleResponse(copy, upstreamErrorCode(cached.body) ?? `HTTP_${cached.status}`)
+  }
+  if (cached) {
+    return new Response(cached.body, {
+      status: cached.status,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-ganaplay-cache': 'HIT',
+        'x-ganaplay-cache-age': String(Math.round((Date.now() - cached.savedAt) / 1000)),
+        ...quotaHeaders(cached),
+      },
+    })
+  }
+
+  // Solo caché: la app ya sabe que no hay créditos; nunca se consulta la API.
+  if (cacheOnly) {
+    const copy = await stale()
+    if (copy) return staleResponse(copy, 'CACHE_ONLY')
+    return errorResponse(404, 'NO_CACHED_DATA', 'No hay datos guardados para esta consulta.')
+  }
+
+  if (keys.length === 0) {
+    const copy = await stale()
+    if (copy) return staleResponse(copy, 'MISSING_KEY')
+    return errorResponse(503, 'MISSING_KEY', 'Falta el secreto ODDS_API_KEY en el Worker.')
+  }
+
+  // Ninguna clave puede atender la ruta: no se gastan más consultas.
+  const block = await routeBlock(env, keys, route)
+  if (block) {
+    const copy = await stale()
+    if (copy) return staleResponse(copy, block.code)
+    const status = block.code === 'INVALID_KEY' ? 401 : block.code === 'RATE_LIMITED' ? 429 : 402
+    return errorResponse(status, block.code, block.message)
+  }
+
+  // Consultas iguales simultáneas comparten una sola petición a The Odds API.
+  let pending = inFlight.get(key)
+  if (!pending) {
+    pending = fetchUpstream(env, ctx, path, query, route).finally(() => inFlight.delete(key))
+    inFlight.set(key, pending)
+  }
+  const entry = await pending
+  if (entry.status !== 200) {
+    const code = upstreamErrorCode(entry.body) ?? `HTTP_${entry.status}`
+    // La API no pudo responder (créditos, clave, límite o caída): copia de respaldo.
+    if (UNAVAILABLE_STATUS.has(entry.status)) {
+      const copy = await stale()
+      if (copy) return staleResponse(copy, code)
+    }
+    // Los errores breves también se recuerdan (evita reintentos en ráfaga).
+    memory.set(key, entry)
+    const status = code === 'OUT_OF_USAGE_CREDITS' ? 402 : entry.status
+    return new Response(entry.body, {
+      status,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-ganaplay-error': code,
+        ...quotaHeaders(entry),
+      },
+    })
+  }
+  return new Response(entry.body, {
+    status: 200,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+      'x-ganaplay-cache': 'MISS',
+      ...quotaHeaders(entry),
+    },
+  })
+}
+
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    const url = new URL(request.url)
+    if (url.pathname.startsWith(PREFIX)) {
+      try {
+        return await handleOdds(request, env, ctx)
+      } catch {
+        return errorResponse(500, 'PROXY_ERROR', 'Error interno del intermediario de cuotas.')
+      }
+    }
+    if (url.pathname.startsWith('/api/')) return errorResponse(404, 'NOT_FOUND', 'Ruta no encontrada.')
+    return env.ASSETS.fetch(request)
+  },
+}
