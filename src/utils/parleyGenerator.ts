@@ -7,7 +7,7 @@ import type {
   Sport,
   SportFilter,
 } from '../types'
-import { competitionTier, type CompetitionTier } from './competitionPriority'
+import { competitionTier, PRIORITY_LABEL, prioritySortKey, type CompetitionTier } from './competitionPriority'
 import { formatOdds, formatProbability, normalizeText } from './format'
 import { RISK_META, SPORTS_META, SPORT_ORDER } from './parley'
 import {
@@ -78,11 +78,12 @@ interface PoolSelection {
 }
 
 /**
- * Pasadas del generador: primero solo competiciones y clubes principales;
- * si un tramo no se cubre, se suman ligas normales y, al final, ligas
- * menores / juveniles como respaldo.
+ * Pasadas del generador: primero solo la lista prioritaria (LaLiga, Premier,
+ * Bundesliga, Serie A, Liga BetPlay, Copa Colombia, Copa del Rey, EFL Cup,
+ * Copa de Italia, NBA); si un tramo no se cubre, se suman otras principales,
+ * luego el resto de ligas y, al final, menores / juveniles como respaldo.
  */
-const TIER_PASSES: CompetitionTier[] = [0, 1, 2]
+const TIER_PASSES: CompetitionTier[] = [0, 1, 2, 3]
 
 interface Combo {
   legs: ParleyLeg[]
@@ -238,17 +239,20 @@ function spreadEvents(legs: ParleyLeg[]): ParleyLeg[] {
  * Toma una muestra equilibrada: alterna deportes y mercados para que las
  * propuestas no queden dominadas por una sola liga o un solo mercado.
  */
-function buildPool(selections: ParleyLeg[], maxTier: CompetitionTier = 2): PoolSelection[] {
+function buildPool(selections: ParleyLeg[], maxTier: CompetitionTier = 3): PoolSelection[] {
   const unique = new Map<string, ParleyLeg>()
   const tiers = new Map<string, CompetitionTier>()
+  const sortKeys = new Map<string, number>()
   for (const selection of selections) {
     if (!isValidSelection(selection) || unique.has(selection.id)) continue
     const tier = competitionTier(selection)
     if (tier > maxTier) continue
     unique.set(selection.id, selection)
     tiers.set(selection.id, tier)
+    sortKeys.set(selection.id, prioritySortKey(selection))
   }
-  const tierOf = (leg: ParleyLeg) => tiers.get(leg.id) ?? 1
+  const tierOf = (leg: ParleyLeg) => tiers.get(leg.id) ?? 2
+  const sortKeyOf = (leg: ParleyLeg) => sortKeys.get(leg.id) ?? 99
 
   // Dentro de cada deporte: principales primero (orden estable, sin perder la
   // variedad de partidos y mercados del orden anterior).
@@ -257,7 +261,7 @@ function buildPool(selections: ParleyLeg[], maxTier: CompetitionTier = 2): PoolS
       sport,
       spreadEvents(interleaveMarkets([...unique.values()].filter((leg) => leg.sport === sport)))
         .map((leg, order) => ({ leg, order }))
-        .sort((a, b) => tierOf(a.leg) - tierOf(b.leg) || a.order - b.order)
+        .sort((a, b) => sortKeyOf(a.leg) - sortKeyOf(b.leg) || a.order - b.order)
         .map((item) => item.leg),
     ]),
   )
@@ -404,14 +408,14 @@ function buildProposal(combo: Combo, index: number, title: string): Parley {
   const liveCount = legs.filter((leg) => leg.esDatoReal).length
   const fallbackCount = legs.length - liveCount
   const probability = combinedImpliedProbability(legs)
-  const minorCount = legs.filter((leg) => competitionTier(leg) === 2).length
+  const minorCount = legs.filter((leg) => competitionTier(leg) === 3).length
   const topCount = legs.filter((leg) => competitionTier(leg) === 0).length
   const priorityText =
     topCount === legs.length
-      ? ' Solo competiciones y clubes principales.'
+      ? ' Solo ligas prioritarias.'
       : minorCount > 0
-        ? ` Incluye ${minorCount} ${minorCount === 1 ? 'pata' : 'patas'} de ligas menores o juveniles como respaldo (no había suficientes principales en este tramo).`
-        : ` Prioriza competiciones principales (${topCount} de ${legs.length} patas).`
+        ? ` Incluye ${minorCount} ${minorCount === 1 ? 'pata' : 'patas'} de ligas menores o juveniles como respaldo (no había suficientes de las prioritarias en este tramo).`
+        : ` ${topCount} de ${legs.length} patas de ligas prioritarias (${PRIORITY_LABEL}); el resto completa el tramo de cuota.`
 
   return {
     id: `generated-${Date.now().toString(36)}-${risk}-${index}-${Math.random()

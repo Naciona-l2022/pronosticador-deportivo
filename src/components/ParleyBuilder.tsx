@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Market, Parley, ParleyLeg, Sport, SportFilter } from '../types'
 import { formatCurrency, formatOdds, formatSignedCurrency } from '../utils/format'
-import { competitionTier } from '../utils/competitionPriority'
+import { prioritySortKey } from '../utils/competitionPriority'
 import { RISK_FIT_SUFFIX, RISK_META, SPORTS_META, SPORT_ORDER, SUPPORTED_MARKETS, riskFitNote } from '../utils/parley'
 import { parseEvent } from '../utils/matches'
 import { FreeMarketPanel } from './FreeMarketPanel'
@@ -154,7 +154,7 @@ export function ParleyBuilder({
         .sort(
           (a, b) =>
             Number(!a.selection.esDatoReal) - Number(!b.selection.esDatoReal) ||
-            competitionTier(a.selection) - competitionTier(b.selection) ||
+            prioritySortKey(a.selection) - prioritySortKey(b.selection) ||
             Date.parse(a.selection.inicio as string) - Date.parse(b.selection.inicio as string) ||
             a.selection.event.localeCompare(b.selection.event),
         ),
@@ -169,13 +169,17 @@ export function ParleyBuilder({
   // esperar a la agenda, que puede tardar o fallar sin conexión).
   const [freeOpenChoice, setFreeOpen] = useState<boolean | null>(null)
   const freeOpen = freeOpenChoice ?? visibleSelections.length === 0
-  const teams = useMemo(
-    () =>
-      [...new Set(visibleSelections.flatMap(({ selection }) => eventTeams(selection.event)))].sort((a, b) =>
-        a.localeCompare(b, 'es'),
-      ),
-    [visibleSelections],
-  )
+  // Equipos de las ligas prioritarias primero; luego por nombre.
+  const teams = useMemo(() => {
+    const rank = new Map<string, number>()
+    for (const { selection } of visibleSelections) {
+      const key = prioritySortKey(selection)
+      for (const team of eventTeams(selection.event)) rank.set(team, Math.min(rank.get(team) ?? key, key))
+    }
+    return [...rank.keys()].sort(
+      (a, b) => (rank.get(a) ?? 99) - (rank.get(b) ?? 99) || a.localeCompare(b, 'es'),
+    )
+  }, [visibleSelections])
   const activeTeam = teams.includes(teamFilter) ? teamFilter : ''
   const teamSelections = useMemo(
     () =>

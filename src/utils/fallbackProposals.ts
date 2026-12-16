@@ -1,6 +1,6 @@
 import type { CenterMatch } from '../services/matchCenterService'
 import type { Market, ParleyLeg, RiskLevel, Sport } from '../types'
-import { competitionTier } from './competitionPriority'
+import { prioritySortKey } from './competitionPriority'
 import { calculateRiskLevel, calculateTotalOdds } from './parleyCalculator'
 import { addDays, bogotaDateKey } from './week'
 
@@ -60,7 +60,7 @@ export interface FallbackProposal {
 }
 
 function matchTier(match: CenterMatch): number {
-  return competitionTier({
+  return prioritySortKey({
     sport: match.sport,
     ligaKey: match.leagueKey,
     competition: match.leagueName,
