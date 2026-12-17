@@ -21,6 +21,12 @@ const BLOCK_STORAGE_KEY = 'ganaplay:odds-block'
 const OUT_OF_CREDITS_BLOCK_MS = 30 * 60 * 1000
 const CONFIG_BLOCK_MS = 10 * 60 * 1000
 const REQUEST_TIMEOUT_MS = 12_000
+/**
+ * Tras un HTTP 429 (límite por minuto) de un proveedor, sus consultas pasan
+ * a "solo caché" durante este tiempo: el Worker responde con la copia
+ * guardada y no consulta a la API, así no se encadenan más 429.
+ */
+export const RATE_LIMIT_COOLDOWN_MS = 60 * 1000
 
 export type OddsBlockCode = 'OUT_OF_USAGE_CREDITS' | 'INVALID_KEY' | 'MISSING_KEY'
 
@@ -43,6 +49,33 @@ export class OddsProxyError extends Error {
 
 let lastRemaining: number | null = null
 let memoryBlock: OddsBlock | null = null
+
+export type RateLimitedProvider = 'theoddsapi' | 'apisports'
+const rateLimitedUntil: Record<RateLimitedProvider, number> = { theoddsapi: 0, apisports: 0 }
+
+/** Proveedor en pausa por un 429 reciente (hasta cuándo), o null. */
+export function rateLimitCooldown(provider: RateLimitedProvider, now = Date.now()): number | null {
+  return rateLimitedUntil[provider] > now ? rateLimitedUntil[provider] : null
+}
+
+function setRateLimited(provider: RateLimitedProvider, now = Date.now()): void {
+  rateLimitedUntil[provider] = now + RATE_LIMIT_COOLDOWN_MS
+}
+
+/** Solo para pruebas y para "Actualizar": quita las pausas por 429. */
+export function clearRateLimitCooldowns(): void {
+  rateLimitedUntil.theoddsapi = 0
+  rateLimitedUntil.apisports = 0
+}
+
+function isRateLimitError(status: number | null, code: string | null): boolean {
+  return status === 429 || code === 'RATE_LIMITED' || code === 'APISPORTS_RATE_LIMITED'
+}
+
+/** Rutas que no consultan a la API (estado, configuración, diagnóstico). */
+function isMetaPath(path: string): boolean {
+  return /^(status|providers|config)\b|^apisports\/(diagnose|status)\b/.test(path.replace(/^\/+/, ''))
+}
 
 export function oddsProxyEnabled(): boolean {
   return PROXY_BASE !== '' && PROXY_BASE.toLowerCase() !== 'off'
@@ -185,9 +218,13 @@ export async function oddsProxyGet(
   // configurada, nada en absoluto. "Solo caché" no gasta: siempre se permite.
   // Los bloqueos de The Odds API no frenan a API-Sports (otro proveedor).
   const block = isApiSportsPath(path) || path === 'status' ? null : currentOddsBlock()
+  const provider: RateLimitedProvider = isApiSportsPath(path) ? 'apisports' : 'theoddsapi'
+  // Pausa por 429: solo la copia guardada del Worker (no consulta a la API).
+  const coolingDown = !isMetaPath(path) && rateLimitCooldown(provider) !== null
   // Sin créditos, /sports y /events siguen siendo gratis: se piden normal.
   const cacheOnly =
-    Boolean(options.cacheOnly) && (isCostlyOddsPath(path) || (block !== null && block.code !== 'OUT_OF_USAGE_CREDITS'))
+    coolingDown ||
+    (Boolean(options.cacheOnly) && (isCostlyOddsPath(path) || (block !== null && block.code !== 'OUT_OF_USAGE_CREDITS')))
   if (!cacheOnly && block && (block.code !== 'OUT_OF_USAGE_CREDITS' || isCostlyOddsPath(path))) {
     throw new OddsProxyError(oddsErrorMessage(block.code, null), null, block.code)
   }
@@ -219,13 +256,16 @@ export async function oddsProxyGet(
 
   if (!response.ok) {
     const code = isJson ? parseErrorCode(body) : null
+    if (!isMetaPath(path) && isRateLimitError(response.status, code)) setRateLimited(provider)
     if (!isApiSportsPath(path) && (code === 'OUT_OF_USAGE_CREDITS' || code === 'INVALID_KEY' || code === 'MISSING_KEY')) {
       setBlock(code)
     }
     // API-Sports: se agrega el texto exacto que devolvió (diagnóstico, nunca trae la clave).
     const detail = isApiSportsPath(path) && isJson ? parseErrorMessage(body) : null
     const base = oddsErrorMessage(code, response.status)
-    throw new OddsProxyError(detail && detail !== base ? `${base} (${detail})` : base, response.status, code)
+    // Sin repetir el mismo texto (p. ej. "…(429)" y "…(429).").
+    const same = detail !== null && detail.replace(/[.\s]+$/, '') === base.replace(/[.\s]+$/, '')
+    throw new OddsProxyError(detail && !same ? `${base} (${detail})` : base, response.status, code)
   }
   if (!isJson) {
     throw new OddsProxyError(oddsErrorMessage('PROXY_UNAVAILABLE', null), response.status, 'PROXY_UNAVAILABLE')
@@ -242,7 +282,8 @@ export async function oddsProxyGet(
   if (stale) {
     // La copia llegó porque la API no pudo responder: se recuerda el motivo.
     const reason = response.headers.get('x-ganaplay-error')
-    if (reason === 'OUT_OF_USAGE_CREDITS' || reason === 'INVALID_KEY' || reason === 'MISSING_KEY') setBlock(reason)
+    if (!isApiSportsPath(path) && (reason === 'OUT_OF_USAGE_CREDITS' || reason === 'INVALID_KEY' || reason === 'MISSING_KEY')) setBlock(reason)
+    if (!isMetaPath(path) && isRateLimitError(null, reason)) setRateLimited(provider)
   }
   // Se gastó el último crédito: las siguientes consultas con costo se pausan.
   if (remaining !== null && remaining <= 0) setBlock('OUT_OF_USAGE_CREDITS')

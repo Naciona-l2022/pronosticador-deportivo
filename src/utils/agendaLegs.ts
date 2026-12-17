@@ -16,9 +16,17 @@ const MAX_MATCH_DURATION_MS: Record<Sport, number> = {
 const SAME_MATCH_WINDOW_MS = 18 * 60 * 60 * 1000
 
 /**
- * Pata de un partido real de la agenda (ESPN / calendario) sin cuota de la
- * API: la cuota la escribe el usuario en el constructor (no se inventa).
+ * Cuota estimada de referencia (ganador local / visitante) para un partido de
+ * la agenda sin cuota de la API: promedios típicos, nunca una cuota real. Se
+ * marca como "Cuota estimada · editable" y el usuario la ajusta en el ticket.
  */
+export const AGENDA_ESTIMATED_ODDS: Record<Sport, { home: number; away: number }> = {
+  futbol: { home: 2.2, away: 3.2 },
+  baloncesto: { home: 1.7, away: 2.1 },
+  tenis: { home: 1.85, away: 1.85 },
+}
+
+/** Origen visible de un partido de la agenda (ESPN / calendario). */
 const AGENDA_SOURCE: Record<CenterMatch['source'], string> = {
   espn: 'ESPN',
   odds_live: 'The Odds API (marcador)',
@@ -31,6 +39,11 @@ export function agendaOrigin(match: Pick<CenterMatch, 'source' | 'leagueName'>):
   return `Agenda ${AGENDA_SOURCE[match.source] ?? 'ESPN'} · ${match.leagueName} · sin cuota de la API`
 }
 
+/**
+ * Pata de un partido real de la agenda sin cuota de la API (p. ej. con The
+ * Odds API o API-Sports limitados por 429): ganador con cuota ESTIMADA de
+ * referencia, editable en el ticket. Nunca se marca como cuota real.
+ */
 export function agendaManualLeg(match: CenterMatch, side: 'home' | 'away'): ParleyLeg {
   const team = side === 'home' ? match.home : match.away
   return {
@@ -41,8 +54,8 @@ export function agendaManualLeg(match: CenterMatch, side: 'home' | 'away'): Parl
     market: 'Gana',
     line: 'ML',
     selection: team,
-    odds: 0,
-    note: agendaOrigin(match),
+    odds: AGENDA_ESTIMATED_ODDS[match.sport][side],
+    note: `${agendaOrigin(match)} · cuota estimada editable (referencia, no de la API)`,
     origenAgenda: AGENDA_SOURCE[match.source] ?? 'ESPN',
     investigacion: null,
     inicio: match.start,
@@ -54,8 +67,9 @@ export function agendaManualLeg(match: CenterMatch, side: 'home' | 'away'): Parl
     },
     consenso: null,
     esDatoReal: false,
-    fuenteDato: 'Cuota manual',
+    fuenteDato: 'Cuota estimada',
     cuotaManual: true,
+    cuotaEstimada: true,
   }
 }
 

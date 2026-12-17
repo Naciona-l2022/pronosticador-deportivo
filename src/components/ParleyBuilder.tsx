@@ -461,7 +461,7 @@ export function ParleyBuilder({
               </div>
               <p className="mt-0.5 text-[10.5px] text-slate-500">
                 Partidos reales · hora de Colombia · {realCount} con cuota de la API
-                {agendaCount > 0 ? ` · ${agendaCount} de la agenda con cuota editable` : ''}
+                {agendaCount > 0 ? ` · ${agendaCount} de la agenda con cuota estimada · editable` : ''}
                 {agenda.loading ? ' · cargando agenda…' : ''}
               </p>
               {realCount === 0 && agendaCount === 0 ? (
@@ -475,9 +475,10 @@ export function ParleyBuilder({
               ) : null}
               {realCount === 0 && agendaCount > 0 ? (
                 <p className="mt-1.5 rounded-lg border border-amber-400/20 bg-amber-400/[0.05] px-2.5 py-1.5 text-[10.5px] leading-snug text-amber-100/90">
-                  La API de cuotas no está entregando cuotas ahora (sin créditos o sin mercados). Se
-                  muestran los partidos reales de la agenda: escribe la cuota de tu casa, o usa
-                  «Mercado libre» para Atajadas o Tiro al Arco con cuota estimada editable.
+                  La API de cuotas no está entregando cuotas ahora (sin créditos, sin mercados o
+                  límite de peticiones 429). Se muestran los partidos reales de la agenda con cuota
+                  estimada · editable: ajústala con la de tu casa en el ticket, o usa «Mercado libre»
+                  para otros mercados.
                 </p>
               ) : null}
               <div
@@ -676,9 +677,9 @@ export function ParleyBuilder({
                                 ) : (
                                   <span
                                     className="ml-auto shrink-0 rounded border border-amber-400/25 bg-amber-400/10 px-1 py-px text-[10px] font-semibold whitespace-nowrap text-amber-200"
-                                    title={`${selection.note ?? 'Partido real de la agenda sin cuota de la API'}: la escribes tú en el ticket`}
+                                    title={`${selection.note ?? 'Partido real de la agenda sin cuota de la API'}: ajústala en el ticket`}
                                   >
-                                    {selection.origenAgenda ? `Agenda ${selection.origenAgenda.replace(/ \(.*\)$/, '')}` : 'Agenda'} · cuota editable
+                                    {selection.origenAgenda ? `Agenda ${selection.origenAgenda.replace(/ \(.*\)$/, '')}` : 'Agenda'} · {selection.cuotaEstimada ? 'cuota estimada · editable' : 'cuota editable'}
                                   </span>
                                 )}
                               </span>

@@ -83,6 +83,11 @@ export interface LeagueOption {
   group: LeagueGroupName
   oddsKey: string | null
   tsdbId: string | null
+  /**
+   * Listada por respaldo (sin catálogo de The Odds API): agenda y marcador
+   * solo de ESPN. Las secundarias piden solo los días cercanos a hoy.
+   */
+  espnFallback?: 'core' | 'light'
 }
 
 export type FeedState = 'ok' | 'partial' | 'error' | 'skipped'
@@ -371,27 +376,33 @@ function tennisName(title: string): string {
 
 function buildLeagueOptions(sport: Sport, active: OddsSportRow[] | null): LeagueOption[] {
   if (!active) {
-    // Sin catálogo de The Odds API: solo ligas con TheSportsDB.
+    // Sin catálogo de The Odds API (sin clave, sin créditos o límite 429):
+    // todas las ligas del catálogo que ESPN cubre gratis (Copa del Rey,
+    // Conference League, EFL Cup, …) siguen en la agenda, sin pedir cuotas.
+    // Las que ESPN no cubre salen de TheSportsDB si está disponible.
+    if (sport === 'tenis') return []
     const ids = new Set(SPORTSDB_ONLY[sport])
-    const tsdbLeagues = [...SOCCER_CATALOG, ...BASKETBALL_CATALOG]
-      .filter((entry) => entry.tsdbId && ids.has(entry.tsdbId))
-      .map((entry) => ({
-        key: `tsdb:${entry.tsdbId}`,
-        sport,
-        name: entry.name,
-        group: entry.group,
-        oddsKey: null,
-        tsdbId: entry.tsdbId,
-      }))
-    if (sport !== 'futbol') return tsdbLeagues
-    // Sudamérica sale de ESPN, que no necesita clave.
-    const southAmerica = SOCCER_CATALOG.flatMap((entry): LeagueOption[] => {
-      const key = entry.oddsKey ?? entry.espnKey
-      return entry.country && key && hasLiveFeed(key)
-        ? [{ key, sport, name: entry.name, group: entry.group, oddsKey: null, tsdbId: null }]
-        : []
+    const catalog = sport === 'futbol' ? SOCCER_CATALOG : BASKETBALL_CATALOG
+    return catalog.flatMap((entry): LeagueOption[] => {
+      const key = entry.oddsKey ?? entry.espnKey ?? null
+      if (key && hasLiveFeed(key)) {
+        return [
+          {
+            key,
+            sport,
+            name: entry.name,
+            group: entry.group,
+            oddsKey: null,
+            tsdbId: entry.tsdbId,
+            espnFallback: entry.core || entry.country ? 'core' : 'light',
+          },
+        ]
+      }
+      if (entry.tsdbId && ids.has(entry.tsdbId)) {
+        return [{ key: `tsdb:${entry.tsdbId}`, sport, name: entry.name, group: entry.group, oddsKey: null, tsdbId: entry.tsdbId }]
+      }
+      return []
     })
-    return [...tsdbLeagues, ...southAmerica]
   }
 
   const activeKeys = new Set(active.filter((row) => row.active && !row.hasOutrights).map((row) => row.key))
@@ -414,8 +425,12 @@ function buildLeagueOptions(sport: Sport, active: OddsSportRow[] | null): League
     const oddsActive = Boolean(entry.oddsKey && activeKeys.has(entry.oddsKey))
     // Sudamérica se lista siempre que ESPN la cubra; sin temporada activa en
     // The Odds API no se piden cuotas (oddsKey null) y no se gastan créditos.
+    // Lo mismo para cualquier liga que ESPN cubra (Copa del Rey, EFL Cup,
+    // Conference League…): su jornada se ve aunque The Odds API no la tenga
+    // activa; sin temporada activa allí no se piden cuotas.
     const key = entry.oddsKey ?? entry.espnKey ?? null
-    const listed = oddsActive || (entry.country !== undefined && key !== null && hasLiveFeed(key))
+    const espn = key !== null && hasLiveFeed(key)
+    const listed = oddsActive || espn
     if (!listed || !key) return []
     return [
       {
@@ -425,6 +440,7 @@ function buildLeagueOptions(sport: Sport, active: OddsSportRow[] | null): League
         group: entry.group,
         oddsKey: oddsActive ? entry.oddsKey : null,
         tsdbId: entry.tsdbId,
+        ...(!oddsActive && espn ? { espnFallback: entry.core || entry.country ? ('core' as const) : ('light' as const) } : {}),
       },
     ]
   })
@@ -720,8 +736,11 @@ async function loadEspnLeague(
 ): Promise<LeagueResult & { ok: boolean }> {
   const todayKey = bogotaDateKey(context.now)
   const horizon = addDays(todayKey, 1)
-  const days = [...weekDays(context.weekStart), addDays(context.weekStart, 7)].filter(
-    (day) => day <= horizon || !league.oddsKey || !oddsConfig(),
+  // Ligas secundarias listadas por respaldo: solo de anteayer a mañana (la
+  // jornada de "Hoy" y sus resultados recientes), salvo que se elijan.
+  const light = league.espnFallback === 'light' && !context.selected
+  const days = [...weekDays(context.weekStart), addDays(context.weekStart, 7)].filter((day) =>
+    light ? day >= addDays(todayKey, -2) && day <= horizon : day <= horizon || !league.oddsKey || !oddsConfig(),
   )
   if (days.length === 0) return { matches: [], notes: [], ok: true }
 
@@ -977,7 +996,7 @@ async function loadLeagueCatalog(
         label: 'The Odds API',
         state: 'skipped',
         message:
-          'Sin el intermediario de cuotas (/api/odds): la agenda sale solo de TheSportsDB (sin tenis ni marcador en directo).',
+          'Sin el intermediario de cuotas (/api/odds): agenda y marcador de ESPN y TheSportsDB, sin cuotas ni tenis.',
       },
     }
   }
@@ -990,7 +1009,8 @@ async function loadLeagueCatalog(
         id: 'odds:catalog',
         label: 'The Odds API',
         state: 'error',
-        message: 'No respondió el catálogo de ligas: se usa solo TheSportsDB.',
+        message:
+          'Catálogo de ligas de The Odds API no disponible (sin clave, sin créditos o límite 429): agenda y marcador de ESPN para todas las ligas que cubre, sin pedir cuotas.',
       },
     }
   }

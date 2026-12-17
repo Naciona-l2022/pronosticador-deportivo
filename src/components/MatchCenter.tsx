@@ -229,7 +229,7 @@ function SouthAmericaPanel({ leagues }: { leagues: RegionLeagueWindow[] | null }
         {anyOdds
           ? 'Solo las ligas con temporada activa en The Odds API tienen cuotas reales.'
           : 'Ahora ninguna liga sudamericana tiene cuotas reales en The Odds API (Colombia no tiene cobertura; Argentina, Brasil y CONMEBOL están en receso).'}{' '}
-        Puedes sumar un partido con «+ Parley» escribiendo tú la cuota.
+        Puedes sumar un partido con «+ Parley» con cuota estimada · editable.
       </p>
     </section>
   )
@@ -414,7 +414,7 @@ function MatchRow({
           <p className="text-[10.5px] text-slate-500">
             {linked.length > 0
               ? 'Cuotas reales de The Odds API (mediana entre casas):'
-              : 'Sin cuota en el feed para este partido: elige ganador y escribe la cuota en el constructor.'}
+              : 'Sin cuota de la API para este partido (o la API está limitando peticiones): ganador con cuota estimada · editable en el constructor.'}
           </p>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {options.map((option) => {
@@ -440,7 +440,7 @@ function MatchRow({
                       option.cuotaManual ? 'text-amber-200/90' : ''
                     }`}
                   >
-                    {option.cuotaManual ? 'cuota manual' : formatOdds(option.odds)}
+                    {option.cuotaManual ? (option.odds > 1 ? `≈${formatOdds(option.odds)} est.` : 'cuota manual') : formatOdds(option.odds)}
                   </span>
                 </button>
               )
