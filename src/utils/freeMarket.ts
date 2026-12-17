@@ -70,6 +70,14 @@ const MARKET_SPECS: Record<Market, MarketSpec> = {
     targets: ['home', 'away'],
     lines: () => ['2+ atajadas', '3+ atajadas', '4+ atajadas'],
   },
+  // Solo desde la ficha del partido (no aparecen en «Mercado libre»).
+  'Sin empate': { targets: ['partido'], lines: () => ['12'] },
+  'Ganador 1er tiempo': { targets: ['home', 'away', 'partido'], lines: () => ['1er tiempo'] },
+  'Descanso/Final': { targets: ['partido'], lines: () => [] },
+  'Marcador exacto': { targets: ['partido'], lines: () => [] },
+  'Marca primero': { targets: ['home', 'away', 'partido'], lines: () => ['Primer gol'] },
+  'Puntos totales': { targets: ['partido'], lines: () => [] },
+  'Hándicap': { targets: ['home', 'away'], lines: () => [] },
 }
 
 /**

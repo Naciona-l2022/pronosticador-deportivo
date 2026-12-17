@@ -180,6 +180,13 @@ export const MARKET_LABELS: Record<Market, string> = {
   Amarillas: 'Amarillas',
   'Tiro al Arco de Jugador': 'Tiro al Arco de Jugador',
   'Atajadas del Arquero': 'Atajadas del Arquero',
+  'Sin empate': 'Doble oportunidad 12',
+  'Ganador 1er tiempo': 'Ganador 1er tiempo',
+  'Descanso/Final': 'Descanso/Final',
+  'Marcador exacto': 'Marcador exacto',
+  'Marca primero': 'Equipo que marca primero',
+  'Puntos totales': 'Puntos totales',
+  'Hándicap': 'Hándicap',
 }
 
 export const SUPPORTED_MARKETS: Market[] = [

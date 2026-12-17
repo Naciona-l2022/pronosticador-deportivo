@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { Market, Parley, ParleyLeg, Sport, SportFilter } from '../types'
 import { formatCurrency, formatOdds, formatSignedCurrency } from '../utils/format'
 import { prioritySortKey } from '../utils/competitionPriority'
@@ -13,7 +13,10 @@ import { upcomingWindowSelections, type WindowSelection } from '../utils/selecti
 import { addDays, bogotaDateKey, formatLocalTime, formatRelativeKickoff } from '../utils/week'
 import { RiskBadge } from './RiskBadge'
 import { LegCrest } from './TeamCrest'
+import { MatchDetail } from './MatchDetail'
+import { refFromLeg } from '../services/matchDetailService'
 import {
+  ChartIcon,
   CheckIcon,
   ChevronDownIcon,
   PlusIcon,
@@ -210,6 +213,10 @@ export function ParleyBuilder({
   // Pata sin cuota recién agregada: su casilla de cuota recibe el foco.
   const [focusRequest, setFocusRequest] = useState<{ id: string; n: number } | null>(null)
   const setFocusLegId = (id: string) => setFocusRequest((current) => ({ id, n: (current?.n ?? 0) + 1 }))
+  // Ficha del partido (resumen, predicciones, cuotas y alineaciones).
+  const [detailLeg, setDetailLeg] = useState<ParleyLeg | null>(null)
+  const detailRef = useMemo(() => (detailLeg ? refFromLeg(detailLeg) : null), [detailLeg])
+  const closeDetail = useCallback(() => setDetailLeg(null), [])
 
   useEffect(() => {
     if (!focusRequest) return
@@ -297,6 +304,15 @@ export function ParleyBuilder({
     })
     // Sin cuota de la API: el cursor va directo a su casilla de cuota.
     if (!(selection.odds > 1)) setFocusLegId(selection.id)
+  }
+
+  /** Desde la ficha: agrega la selección o la quita si ya está en el ticket. */
+  function toggleSelection(selection: ParleyLeg) {
+    if (selectedIds.has(selection.id)) removeLeg(selection.id)
+    else {
+      if (sport !== 'todos' && selection.sport !== sport) return
+      addSelection(selection)
+    }
   }
 
   function removeLeg(id: string) {
@@ -600,16 +616,21 @@ export function ParleyBuilder({
                           : `${formatRelativeKickoff(selection.inicio)} COT`
 
                         return (
-                          <button
+                          <div
                             key={selection.id}
+                            className={`flex min-w-0 overflow-hidden rounded-lg border transition ${
+                              selected
+                                ? 'border-acid/25 bg-acid/[0.06]'
+                                : 'border-line/80 bg-base/40 hover:border-white/20 hover:bg-white/[0.04]'
+                            }`}
+                          >
+                          <button
                             type="button"
                             onClick={() => addSelection(selection)}
                             disabled={selected}
                             aria-label={`Agregar ${selection.selection}, ${selection.market} ${selection.line}, ${selection.odds > 1 ? `cuota ${formatOdds(selection.odds)}` : 'cuota por escribir'}, ${kickoff ?? ''}`}
-                            className={`group flex min-w-0 items-start gap-2 rounded-lg border p-2 text-left transition ${
-                              selected
-                                ? 'cursor-default border-acid/25 bg-acid/[0.06]'
-                                : 'border-line/80 bg-base/40 hover:border-white/20 hover:bg-white/[0.04]'
+                            className={`group flex min-w-0 flex-1 items-start gap-2 p-2 text-left focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none ${
+                              selected ? 'cursor-default' : ''
                             }`}
                           >
                             <span className="mt-0.5 shrink-0">
@@ -682,6 +703,19 @@ export function ParleyBuilder({
                               </span>
                             </span>
                           </button>
+                          {refFromLeg(selection) ? (
+                            <button
+                              type="button"
+                              onClick={() => setDetailLeg(selection)}
+                              aria-label={`Ver ficha de ${selection.event}: predicciones, cuotas y alineaciones`}
+                              title="Ficha del partido: predicciones, cuotas y alineaciones"
+                              className="flex w-11 shrink-0 flex-col items-center justify-center gap-0.5 border-l border-white/[0.06] text-slate-400 transition hover:bg-white/[0.04] hover:text-acid focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none"
+                            >
+                              <ChartIcon className="h-3.5 w-3.5" />
+                              <span className="text-[9.5px] font-semibold">Ficha</span>
+                            </button>
+                          ) : null}
+                          </div>
                         )
                       })}
                     </div>
@@ -884,6 +918,16 @@ export function ParleyBuilder({
             </div>
           </div>
         </div>
+      ) : null}
+      {detailRef ? (
+        <MatchDetail
+          match={detailRef}
+          selections={selections}
+          ticketIds={selectedIds}
+          onPick={toggleSelection}
+          onClose={closeDetail}
+          onOpenTicket={closeDetail}
+        />
       ) : null}
     </div>
   )

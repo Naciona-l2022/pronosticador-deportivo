@@ -4,9 +4,9 @@ import { useCrest } from '../services/crestService'
 import type { ParleyLeg, Sport } from '../types'
 import { parseEvent, selectionSide } from '../utils/matches'
 
-type CrestSize = 'xs' | 'sm' | 'md' | 'lg'
+type CrestSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl'
 
-const SIZE_PX: Record<CrestSize, number> = { xs: 16, sm: 20, md: 24, lg: 28 }
+const SIZE_PX: Record<CrestSize, number> = { xs: 16, sm: 20, md: 24, lg: 28, xl: 48 }
 
 interface TeamCrestProps {
   name: string

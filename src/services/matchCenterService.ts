@@ -17,6 +17,7 @@
 import type { Parley, ParleyLeg, Sport } from '../types'
 import {
   isSettleableLeg,
+  SCORE_MARKETS,
   legMatchKey,
   sameTeamName,
   type FinalScore,
@@ -1309,7 +1310,7 @@ const MIN_MATCH_DURATION_MS: Record<Sport, number> = {
   baloncesto: 130 * MIN,
   tenis: 60 * MIN,
 }
-const SETTLE_MARKETS = new Set<ParleyLeg['market']>(['Gana', 'Gana o Empata', 'Ambos Marcan', 'Goles'])
+const SETTLE_MARKETS = SCORE_MARKETS
 /** Máximo de búsquedas en TheSportsDB por pasada (cola del plan gratuito). */
 const MAX_TSDB_SEARCHES = 12
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   activeMatches,
   fetchSouthAmericaWindow,
@@ -33,6 +33,9 @@ import { CheckIcon, ChevronDownIcon, PlusIcon, RefreshIcon, SportIcon } from './
 import type { TicketLegRef } from './ParleyBuilder'
 import { agendaManualLeg } from '../utils/agendaLegs'
 import { CompetitionBadge, TeamCrest } from './TeamCrest'
+import { MatchDetail } from './MatchDetail'
+import { refFromCenterMatch } from '../services/matchDetailService'
+import { competitionTier, prioritySortKey } from '../utils/competitionPriority'
 
 interface MatchCenterProps {
   /** Selecciones con cuota (API o respaldo) para enlazar con los partidos. */
@@ -129,6 +132,11 @@ function selectionsForMatch(match: CenterMatch, selections: ParleyLeg[]): Parley
     const sides = parseEvent(selection.event)
     return Boolean(sides && sameTeam(sides.home, match.home) && sameTeam(sides.away, match.away))
   })
+}
+
+/** Pata "equivalente" del partido para ordenar por prioridad de liga. */
+function matchPriorityLeg(match: CenterMatch) {
+  return { sport: match.sport, ligaKey: match.leagueKey, competition: match.leagueName, event: `${match.home} vs ${match.away}` }
 }
 
 function chipLabel(leg: ParleyLeg): string {
@@ -326,11 +334,13 @@ function MatchRow({
   selections,
   ticketIds,
   onPick,
+  onOpen,
 }: {
   match: CenterMatch
   selections: ParleyLeg[]
   ticketIds: ReadonlySet<string>
   onPick: (selection: ParleyLeg) => void
+  onOpen: (match: CenterMatch) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const showScore =
@@ -347,7 +357,13 @@ function MatchRow({
 
   return (
     <li className="border-t border-line/50 first:border-t-0">
-      <div className="grid grid-cols-[5.25rem_minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2 sm:px-4">
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 px-3 py-2 sm:px-4">
+        <button
+          type="button"
+          onClick={() => onOpen(match)}
+          aria-label={`Ver ficha de ${match.home} vs ${match.away}: resumen, predicciones, cuotas y alineaciones`}
+          className="-mx-1.5 grid min-w-0 grid-cols-[5.25rem_minmax(0,1fr)] items-center gap-x-3 rounded-lg px-1.5 py-0.5 text-left transition hover:bg-white/[0.03] focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none"
+        >
         <StatusCell match={match} />
         <div className="min-w-0 space-y-1">
           <TeamLine
@@ -367,6 +383,7 @@ function MatchRow({
             showScore={showScore}
           />
         </div>
+        </button>
         <div className="flex flex-col items-end gap-1.5">
           <span
             className={`rounded border px-1.5 py-px text-[10px] font-semibold whitespace-nowrap ${tag.className}`}
@@ -435,10 +452,33 @@ function MatchRow({
   )
 }
 
-function LeagueHeader({ name, badge, sport }: { name: string; badge: string | null; sport: Sport }) {
+function LeagueHeader({
+  name,
+  badge,
+  sport,
+  count,
+  live,
+  open,
+  priority,
+  onToggle,
+}: {
+  name: string
+  badge: string | null
+  sport: Sport
+  count: number
+  live: number
+  open: boolean
+  priority: boolean
+  onToggle: () => void
+}) {
   const [failed, setFailed] = useState(false)
   return (
-    <div className="flex items-center gap-2 bg-white/[0.02] px-3 py-1.5 sm:px-4">
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-expanded={open}
+      className="flex w-full items-center gap-2 bg-white/[0.02] px-3 py-2 text-left transition hover:bg-white/[0.04] focus-visible:ring-2 focus-visible:ring-acid/40 focus-visible:outline-none sm:px-4"
+    >
       {badge && !failed ? (
         <img
           src={`${badge}/tiny`}
@@ -455,8 +495,23 @@ function LeagueHeader({ name, badge, sport }: { name: string; badge: string | nu
       ) : (
         <CompetitionBadge competition={name} />
       )}
-      <span className="truncate text-[11.5px] font-semibold text-slate-300">{name}</span>
-    </div>
+      <span className="min-w-0 truncate text-[12px] font-semibold text-slate-200">{name}</span>
+      {priority ? (
+        <span className="shrink-0 rounded-full border border-gold/30 bg-gold/[0.08] px-1.5 py-px text-[9.5px] font-semibold text-gold" title="Liga prioritaria">
+          Principal
+        </span>
+      ) : null}
+      <span className="ml-auto flex shrink-0 items-center gap-2">
+        {live > 0 ? (
+          <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-rose-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-rose-400" aria-hidden="true" />
+            {live} en vivo
+          </span>
+        ) : null}
+        <span className="font-mono text-[10.5px] text-slate-500">{count}</span>
+        <ChevronDownIcon className={`h-3.5 w-3.5 text-slate-400 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </span>
+    </button>
   )
 }
 
@@ -489,6 +544,10 @@ export function MatchCenter({
   const [pendingSwap, setPendingSwap] = useState<ParleyLeg | null>(null)
   const [visibleRows, setVisibleRows] = useState(ROWS_PER_PAGE)
   const [southAmerica, setSouthAmerica] = useState<{ signature: string; leagues: RegionLeagueWindow[] } | null>(null)
+  // Ficha del partido abierta y acordeones de liga abiertos/cerrados a mano.
+  const [detailMatch, setDetailMatch] = useState<CenterMatch | null>(null)
+  const [leagueOpen, setLeagueOpen] = useState<Record<string, boolean>>({})
+  const closeDetail = useCallback(() => setDetailMatch(null), [])
 
   const category: Sport = sport === 'todos' ? chosenSport : sport
   const [previousCategory, setPreviousCategory] = useState(category)
@@ -624,8 +683,20 @@ export function MatchCenter({
     return counts
   }, [leagueMatches])
 
+  // Día → ligas principales primero (LaLiga, Premier League, … NBA) → hora.
   const visible = useMemo(
-    () => dayMatches.filter((match) => matchesTab(match.status, tab)),
+    () =>
+      dayMatches
+        .filter((match) => matchesTab(match.status, tab))
+        .map((match) => ({ match, day: bogotaDateKey(match.start), rank: prioritySortKey(matchPriorityLeg(match)) }))
+        .sort(
+          (a, b) =>
+            a.day.localeCompare(b.day) ||
+            a.rank - b.rank ||
+            a.match.leagueName.localeCompare(b.match.leagueName) ||
+            Date.parse(a.match.start) - Date.parse(b.match.start),
+        )
+        .map((item) => item.match),
     [dayMatches, tab],
   )
   const shown = visible.slice(0, visibleRows)
@@ -679,6 +750,37 @@ export function MatchCenter({
     .filter((value) => value !== pendingSwap?.sport)
     .map((value) => SPORTS_META[value].label)
     .join(' y ')
+
+  // Confirmación de cambio de deporte (también dentro de la ficha).
+  const swapAlert = pendingSwap ? (
+    <div className="mx-3 mt-3 rounded-lg border border-amber-400/25 bg-amber-400/[0.07] p-2.5 sm:mx-4" role="alert">
+      <p className="text-[11.5px] leading-snug text-amber-100">
+        Tu parley tiene patas de {otherSportsLabel}. Desde el centro no se mezclan
+        deportes: ¿vaciar el parley y empezar con{' '}
+        <span className="font-semibold">{pendingSwap.selection}</span> (
+        {SPORTS_META[pendingSwap.sport].label})?
+      </p>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            onTicketRequest(pendingSwap, 'replace')
+            setPendingSwap(null)
+          }}
+          className="h-8 rounded-lg bg-acid px-3 text-[11.5px] font-bold text-black hover:bg-[#8cc2ff]"
+        >
+          Vaciar parley y agregar
+        </button>
+        <button
+          type="button"
+          onClick={() => setPendingSwap(null)}
+          className="h-8 rounded-lg border border-line px-3 text-[11.5px] font-semibold text-slate-300 hover:text-white"
+        >
+          Cancelar
+        </button>
+      </div>
+    </div>
+  ) : null
 
   return (
     <section
@@ -890,35 +992,7 @@ export function MatchCenter({
             })}
           </div>
 
-          {pendingSwap ? (
-            <div className="mx-3 mt-3 rounded-lg border border-amber-400/25 bg-amber-400/[0.07] p-2.5 sm:mx-4" role="alert">
-              <p className="text-[11.5px] leading-snug text-amber-100">
-                Tu parley tiene patas de {otherSportsLabel}. Desde el centro no se mezclan
-                deportes: ¿vaciar el parley y empezar con{' '}
-                <span className="font-semibold">{pendingSwap.selection}</span> (
-                {SPORTS_META[pendingSwap.sport].label})?
-              </p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onTicketRequest(pendingSwap, 'replace')
-                    setPendingSwap(null)
-                  }}
-                  className="h-8 rounded-lg bg-acid px-3 text-[11.5px] font-bold text-black hover:bg-[#8cc2ff]"
-                >
-                  Vaciar parley y agregar
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPendingSwap(null)}
-                  className="h-8 rounded-lg border border-line px-3 text-[11.5px] font-semibold text-slate-300 hover:text-white"
-                >
-                  Cancelar
-                </button>
-              </div>
-            </div>
-          ) : null}
+          {pendingSwap && !detailMatch ? swapAlert : null}
 
           {showSouthAmerica ? <SouthAmericaPanel leagues={southAmericaWindow} /> : null}
 
@@ -948,13 +1022,24 @@ export function MatchCenter({
                       {formatLongDay(dayKey)}
                     </p>
                   ) : null}
-                  {[...byLeague.entries()].map(([key, matches]) => (
-                    <div key={`${dayKey}-${key}`} className="border-t border-line/60">
+                  {[...byLeague.entries()].map(([key, matches]) => {
+                    const accordionKey = `${dayKey}-${key}`
+                    const tier = competitionTier(matchPriorityLeg(matches[0]))
+                    // Abiertas por defecto: ligas principales, o si hay pocas ligas ese día.
+                    const open = leagueOpen[accordionKey] ?? (tier <= 1 || byLeague.size <= 3 || leagueKey !== 'all')
+                    return (
+                    <div key={accordionKey} className="border-t border-line/60">
                       <LeagueHeader
                         name={matches[0].leagueName}
                         badge={matches.find((match) => match.leagueBadge)?.leagueBadge ?? null}
                         sport={category}
+                        count={matches.length}
+                        live={matches.filter((match) => match.status === 'live').length}
+                        open={open}
+                        priority={tier === 0}
+                        onToggle={() => setLeagueOpen((current) => ({ ...current, [accordionKey]: !open }))}
                       />
+                      {open ? (
                       <ul>
                         {matches.map((match) => (
                           <MatchRow
@@ -963,11 +1048,14 @@ export function MatchCenter({
                             selections={selections}
                             ticketIds={ticketIds}
                             onPick={pick}
+                            onOpen={setDetailMatch}
                           />
                         ))}
                       </ul>
+                      ) : null}
                     </div>
-                  ))}
+                    )
+                  })}
                 </div>
               ))
             )}
@@ -1034,6 +1122,20 @@ export function MatchCenter({
             ) : null}
           </div>
         </div>
+      ) : null}
+      {detailMatch ? (
+        <MatchDetail
+          match={refFromCenterMatch(detailMatch)}
+          selections={selections}
+          ticketIds={ticketIds}
+          onPick={pick}
+          onClose={closeDetail}
+          notice={pendingSwap ? <div className="-mx-3 -mt-3 mb-3 sm:-mx-4">{swapAlert}</div> : null}
+          onOpenTicket={() => {
+            setDetailMatch(null)
+            onOpenBuilder()
+          }}
+        />
       ) : null}
     </section>
   )

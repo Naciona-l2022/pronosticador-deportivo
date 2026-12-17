@@ -37,7 +37,17 @@ export interface ParleySettlement {
 }
 
 /** Mercados que se pueden decidir solo con el marcador final. */
-const SCORE_MARKETS = new Set<ParleyLeg['market']>(['Gana', 'Gana o Empata', 'Ambos Marcan', 'Goles'])
+/** Mercados que se liquidan solo con el marcador final. */
+export const SCORE_MARKETS = new Set<ParleyLeg['market']>([
+  'Gana',
+  'Gana o Empata',
+  'Ambos Marcan',
+  'Goles',
+  'Sin empate',
+  'Marcador exacto',
+  'Puntos totales',
+  'Hándicap',
+])
 
 const NAME_NOISE = /\b(fc|cf|sc|ac|afc|ce|cd|ud|sd|rc|rcd|sad|ssc|as|club|de|del|the|and)\b/g
 
@@ -174,6 +184,8 @@ export function evaluateLeg(leg: ParleyLeg, score: FinalScore | null): LegOutcom
   switch (leg.market) {
     case 'Gana':
     case 'Gana o Empata': {
+      // 1X2: "Empate" gana solo con marcador igualado.
+      if (leg.market === 'Gana' && /^empate$/.test(normalizeText(leg.selection))) return result(home === away)
       const side = selectionSideOf(leg.selection, sides)
       if (!side) return { status: 'pending', reason: 'Selección sin equipo identificable' }
       const mine = side === 'home' ? home : away
@@ -186,6 +198,22 @@ export function evaluateLeg(leg: ParleyLeg, score: FinalScore | null): LegOutcom
       const both = home > 0 && away > 0
       return result(yes ? both : !both)
     }
+    case 'Sin empate':
+      return result(home !== away)
+    case 'Marcador exacto': {
+      const exact = /^(\d+)\s*-\s*(\d+)$/.exec(leg.selection.trim())
+      if (!exact) return { status: 'pending', reason: `Marcador "${leg.selection}" no reconocido` }
+      return result(Number(exact[1]) === home && Number(exact[2]) === away)
+    }
+    case 'Hándicap': {
+      const side = selectionSideOf(leg.selection, sides)
+      const handicap = Number(leg.line.replace(',', '.'))
+      if (!side || !Number.isFinite(handicap)) return { status: 'pending', reason: 'Hándicap sin equipo o línea reconocible' }
+      const margin = (side === 'home' ? home - away : away - home) + handicap
+      if (margin === 0) return { status: 'pending', reason: 'Hándicap exacto (apuesta anulada): revisa manualmente' }
+      return result(margin > 0)
+    }
+    case 'Puntos totales':
     case 'Goles': {
       const parsed = parseLine(leg.line)
       if (!parsed) return { status: 'pending', reason: `Línea "${leg.line}" no reconocida` }

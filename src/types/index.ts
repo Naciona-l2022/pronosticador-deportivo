@@ -13,12 +13,23 @@ export type Market =
   | 'Amarillas'
   | 'Tiro al Arco de Jugador'
   | 'Atajadas del Arquero'
+  // Mercados de la ficha del partido (Predicciones / Cuotas).
+  | 'Sin empate'
+  | 'Ganador 1er tiempo'
+  | 'Descanso/Final'
+  | 'Marcador exacto'
+  | 'Marca primero'
+  | 'Puntos totales'
+  | 'Hándicap'
 
 /** Origen visible de una selección o propuesta. */
 export type DataSourceLabel = 'API deportiva' | 'Simulado / Respaldo' | 'Cuota manual' | 'Cuota estimada'
 
-/** Proveedor de una cuota real: The Odds API (principal) o API-Sports (respaldo). */
-export type OddsProviderLabel = 'The Odds API' | 'API-Sports'
+/**
+ * Proveedor de una cuota real: The Odds API (principal), API-Sports (respaldo)
+ * o DraftKings publicada por ESPN en la ficha del partido.
+ */
+export type OddsProviderLabel = 'The Odds API' | 'API-Sports' | 'DraftKings (ESPN)'
 
 /** Resultado corto de un encuentro: victoria, empate o derrota. */
 export type FormResult = 'V' | 'E' | 'D'

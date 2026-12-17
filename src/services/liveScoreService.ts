@@ -106,6 +106,11 @@ export function inferLeagueKey(competition: string): string | null {
   return COMPETITION_KEYS.find(([pattern]) => pattern.test(name))?.[1] ?? null
 }
 
+/** Ruta de ESPN (p. ej. 'soccer/eng.1') de una liga, o null si ESPN no la cubre. */
+export function espnPath(leagueKey: string | undefined | null): string | null {
+  return (leagueKey && ESPN_PATHS[leagueKey]) || null
+}
+
 export function hasLiveFeed(leagueKey: string | undefined | null): boolean {
   return Boolean(leagueKey && ESPN_PATHS[leagueKey])
 }
