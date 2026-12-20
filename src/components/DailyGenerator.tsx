@@ -75,10 +75,12 @@ export function DailyGenerator({
     // el pick con más respaldo y cuotas estimadas con datos. Nunca bloquea.
     let agendaSelections = agendaEstimatedSelections(agenda.matches, latestSelections, sports)
     let researched = 0
+    let tight = 0
     try {
-      const enriched = await researchAgendaSelections(agendaSelections, latestSelections, { limit: 12, timeoutMs: 5000 })
+      const enriched = await researchAgendaSelections(agendaSelections, latestSelections, { limit: 16, timeoutMs: 5000 })
       agendaSelections = enriched.legs
       researched = enriched.researched
+      tight = enriched.tight
     } catch {
       // Sin investigación: cuotas de referencia.
     } finally {
@@ -93,9 +95,12 @@ export function DailyGenerator({
       agendaSelections,
     })
     const researchNote =
-      researched > 0
+      (researched > 0
         ? ` Investigación previa de ${researched} ${researched === 1 ? 'partido' : 'partidos'} de agenda (forma, goles, tabla y H2H).`
-        : ''
+        : '') +
+      (tight > 0
+        ? ` En ${tight} ${tight === 1 ? 'cruce parejo' : 'cruces parejos'} se usan doble oportunidad, ambos marcan o goles en lugar de "Gana ML".`
+        : '')
     if (result.parleys.length > 0) {
       onGenerate(result.parleys)
       setMessage({ text: `${result.message}${researchNote}`, tone: 'success' })

@@ -69,6 +69,8 @@ export interface LegResearch {
   tendencias?: { etiqueta: string; valor: string }[]
   /** Cuándo se consultaron los datos (ISO). */
   actualizado?: string
+  /** Si el cruce es parejo o difícil: el motivo (no se fuerza "Gana ML"). */
+  parejo?: string | null
 }
 
 /** Línea de un equipo en la ficha de investigación. */

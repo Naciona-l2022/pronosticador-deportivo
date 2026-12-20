@@ -82,10 +82,22 @@ const MARKET_SPECS: Record<Market, MarketSpec> = {
 
 /**
  * Cuotas estimadas de referencia para mercados que la API no entrega
- * (Atajadas del Arquero y Tiro al Arco de Jugador). Se muestran como
- * estimadas y el usuario las puede editar; nunca pasan por cuota real.
+ * (Atajadas del Arquero, Tiro al Arco de Jugador y Amarillas del partido).
+ * Son promedios típicos de mercado: se muestran como estimadas y el usuario
+ * las puede editar; nunca pasan por cuota real.
  */
 export const ESTIMATED_ODDS: Partial<Record<Market, Record<string, number>>> = {
+  // Amarillas del partido completo (no por equipo).
+  Amarillas: {
+    'Más de 2.5': 1.3,
+    'Menos de 2.5': 3.3,
+    'Más de 3.5': 1.65,
+    'Menos de 3.5': 2.15,
+    'Más de 4.5': 2.3,
+    'Menos de 4.5': 1.55,
+    'Más de 5.5': 3.4,
+    'Menos de 5.5': 1.28,
+  },
   'Atajadas del Arquero': { '2+ atajadas': 1.3, '3+ atajadas': 1.75, '4+ atajadas': 2.5 },
   'Tiro al Arco de Jugador': { '1+ tiros al arco': 1.45, '2+ tiros al arco': 2.6, '3+ tiros al arco': 4.5 },
 }
@@ -173,7 +185,9 @@ export function buildFreeLeg(
   )
   if (real) return real
 
-  const estimate = ESTIMATED_ODDS[pick.market]?.[pick.line]
+  // Las amarillas de referencia son del partido completo, no de un equipo.
+  const estimate =
+    pick.market === 'Amarillas' && pick.target !== 'partido' ? undefined : ESTIMATED_ODDS[pick.market]?.[pick.line]
   const base = event.template
   return {
     id: `libre-${normalizeText(`${event.key}-${pick.market}-${text}-${pick.line}`).replace(/[^a-z0-9]+/g, '-')}`,

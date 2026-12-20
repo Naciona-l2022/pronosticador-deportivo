@@ -19,8 +19,10 @@ import { MatchPickBar, MatchPickToggle } from './MatchPickBar'
 import { matchKeyOf } from '../utils/autoParley'
 import { MARKET_LABELS } from '../utils/parley'
 import { useMatchResearch, type MatchResearchEntry } from '../hooks/useMatchResearch'
-import { researchPick, scoredOptionsFor, type ScoredLeg } from '../utils/autoParley'
-import { legResearchFor, type MatchResearch } from '../utils/matchResearch'
+import { researchPick, scoredOptionsFor, tightReasonFor, type ScoredLeg } from '../utils/autoParley'
+import { TIGHT_REASON_TEXT, legResearchFor, type MatchResearch } from '../utils/matchResearch'
+import { agendaMarketExtras, type MarketWindowSelection } from '../utils/marketExtras'
+import { cachedResearch } from '../services/researchService'
 import { AGENDA_ESTIMATED_ODDS } from '../utils/agendaLegs'
 import { normalizeText } from '../utils/format'
 import { ResearchLine } from './ResearchSummary'
@@ -99,12 +101,12 @@ function toBuilderLeg(selection: ParleyLeg): BuilderLeg {
   return { ...rest, oddsInput: odds > 1 ? odds.toFixed(2) : '' }
 }
 
-function initialBuilderLegs(available: WindowSelection[]): BuilderLeg[] {
+function initialBuilderLegs(available: MarketWindowSelection[]): BuilderLeg[] {
   // Se arranca con dos patas reales de partidos distintos que aún no empiezan.
   // Sin partidos reales en la ventana, el ticket empieza vacío (sin relleno).
   const picked: ParleyLeg[] = []
-  for (const { selection, started } of available) {
-    if (started || picked.some((leg) => leg.event === selection.event)) continue
+  for (const { selection, started, extra } of available) {
+    if (started || extra || picked.some((leg) => leg.event === selection.event)) continue
     picked.push(selection)
     if (picked.length === 2) break
   }
@@ -160,6 +162,8 @@ interface LegResearchView {
   options: ParleyLeg[]
   /** Pick con más respaldo, si es distinto de la pata actual. */
   suggestion: ParleyLeg | null
+  /** Por qué el cruce es parejo (la sugerencia evita "Gana ML"), o null. */
+  tight: string | null
 }
 
 /** Texto corto de una opción de mercado para el selector del ticket. */
@@ -176,7 +180,12 @@ function choiceLabel(leg: ParleyLeg): string {
       case 'Goles':
       case 'Puntos totales':
       case 'Tiros de Esquina':
+      case 'Amarillas':
         return `${MARKET_LABELS[leg.market]}: ${leg.line}`
+      case 'Tiro al Arco de Jugador':
+        return `Tiro al arco: ${leg.selection} · ${leg.line}`
+      case 'Atajadas del Arquero':
+        return `${leg.selection} · ${leg.line}`
       case 'Ambos Marcan':
         return `Ambos marcan: ${leg.line}`
       case 'Hándicap':
@@ -231,9 +240,15 @@ export function ParleyBuilder({
     () => agendaWindowSelections(agenda.matches, selections),
     [agenda.matches, selections],
   )
-  const visibleSelections = useMemo(
+  // Otros mercados de los partidos de agenda (doble oportunidad, ambos marcan,
+  // goles, córners, amarillas, jugador, arquero) con cuota estimada editable.
+  const agendaExtras = useMemo(
+    () => agendaMarketExtras(agendaWindow, (ref) => cachedResearch(ref) ?? null),
+    [agendaWindow],
+  )
+  const visibleSelections = useMemo<MarketWindowSelection[]>(
     () =>
-      [...realWindow, ...agendaWindow]
+      [...realWindow, ...agendaWindow, ...agendaExtras]
         .filter(
           ({ selection }) =>
             visibleSports.includes(selection.sport) && inDayWindow(selection, dayWindow),
@@ -246,10 +261,10 @@ export function ParleyBuilder({
             Date.parse(a.selection.inicio as string) - Date.parse(b.selection.inicio as string) ||
             a.selection.event.localeCompare(b.selection.event),
         ),
-    [realWindow, agendaWindow, visibleSports, dayWindow],
+    [realWindow, agendaWindow, agendaExtras, visibleSports, dayWindow],
   )
   const realCount = visibleSelections.filter(({ selection }) => selection.esDatoReal).length
-  const agendaCount = visibleSelections.length - realCount
+  const agendaCount = visibleSelections.filter(({ selection, extra }) => !extra && !selection.esDatoReal).length
   // Filtros libres del listado: un mercado concreto y/o un equipo.
   const [marketFilter, setMarketFilter] = useState<Market | 'todos'>('todos')
   const [teamFilter, setTeamFilter] = useState('')
@@ -281,10 +296,11 @@ export function ParleyBuilder({
     for (const { selection } of teamSelections) counts.set(selection.market, (counts.get(selection.market) ?? 0) + 1)
     return counts
   }, [teamSelections])
+  const extraCount = useMemo(() => teamSelections.filter(({ extra }) => extra).length, [teamSelections])
   const listedSelections = useMemo(
     () =>
       marketFilter === 'todos'
-        ? teamSelections
+        ? teamSelections.filter(({ extra }) => !extra)
         : teamSelections.filter(({ selection }) => selection.market === marketFilter),
     [teamSelections, marketFilter],
   )
@@ -398,7 +414,9 @@ export function ParleyBuilder({
     for (const ref of ticketRefs) {
       const key = matchKeyOf(ref)
       const entry = researchResults[key]
-      if (!entry || map.has(key) || (!entry.research && !entry.detail?.odds)) continue
+      // Siempre que el partido ya se consultó: con investigación, con cuotas
+      // de ESPN o con el modelo base, así cada pata tiene su selector.
+      if (!entry || map.has(key)) continue
       map.set(key, { research: entry.research, scored: scoredOptionsFor(ref, selections, entry.detail, entry.research) })
     }
     return map
@@ -412,24 +430,36 @@ export function ParleyBuilder({
       const key = matchKeyOf(ref)
       const own = leg.investigacion?.real ? leg.investigacion : null
       if (!(key in researchResults)) {
-        view[leg.id] = { loading: !own, empty: false, research: own, options: [], suggestion: null }
+        view[leg.id] = { loading: !own, empty: false, research: own, options: [], suggestion: null, tight: null }
         continue
       }
       const entry = scoredByMatch.get(key)
-      const research = entry?.research ?? null
-      if (!entry || !research) {
-        // Sin investigación: igual se ofrecen los mercados con cuota real de ESPN.
-        view[leg.id] = { loading: false, empty: !own, research: own, options: entry?.scored.map((item) => item.leg) ?? [], suggestion: null }
+      if (!entry) {
+        view[leg.id] = { loading: false, empty: !own, research: own, options: [], suggestion: null, tight: null }
         continue
       }
+      const research = entry.research
+      const reason = leg.sport === 'futbol' ? tightReasonFor(entry.scored, ref, research) : null
+      const isWinner = leg.market === 'Gana'
+      // En cruce parejo, si la pata es "Gana ML" se sugiere doble oportunidad,
+      // ambos marcan o goles (primero con cuota real). Sin cruce parejo, solo
+      // se sugiere el pick con más respaldo para patas sin cuota real.
+      let pick: ParleyLeg | null = null
+      if (reason && isWinner) {
+        const real = researchPick(entry.scored, research, { tight: true, onlyReal: true })
+        const estimated = researchPick(entry.scored, research, { tight: true })
+        pick = real && real.market !== 'Gana' ? real : estimated && estimated.market !== 'Gana' ? estimated : null
+      } else if (!leg.esDatoReal && research) {
+        pick = researchPick(entry.scored, research, { tight: reason !== null })
+      }
       const match = entry.scored.find((item) => sameOption(item.leg, leg))
-      const pick = leg.esDatoReal ? null : researchPick(entry.scored, research)
       view[leg.id] = {
         loading: false,
-        empty: false,
-        research: own ?? legResearchFor(leg, match?.probability ?? null, research),
+        empty: !own && !research,
+        research: own ?? (research ? legResearchFor(leg, match?.probability ?? null, research) : null),
         options: entry.scored.map((item) => item.leg),
         suggestion: pick && !sameOption(pick, leg) && !selectedIds.has(pick.id) ? pick : null,
+        tight: reason && isWinner ? TIGHT_REASON_TEXT[reason] : null,
       }
     }
     return view
@@ -705,7 +735,7 @@ export function ParleyBuilder({
                 <span className="mr-0.5 text-[10px] font-semibold tracking-[0.08em] text-muted uppercase">Mercado</span>
                 {(['todos', ...SUPPORTED_MARKETS] as const).map((item) => {
                   const active = marketFilter === item
-                  const count = item === 'todos' ? teamSelections.length : (marketCounts.get(item) ?? 0)
+                  const count = item === 'todos' ? teamSelections.length - extraCount : (marketCounts.get(item) ?? 0)
                   return (
                     <button
                       key={item}
@@ -724,6 +754,12 @@ export function ParleyBuilder({
                   )
                 })}
               </div>
+              {marketFilter === 'todos' && extraCount > 0 ? (
+                <p className="mt-1 text-[10.5px] leading-snug text-slate-500">
+                  Elige un mercado para ver doble oportunidad, ambos marcan, goles, córners, amarillas, jugador y arquero
+                  ({extraCount} opciones con cuota estimada · editable).
+                </p>
+              ) : null}
 
               <label className="mt-2 flex min-w-0 items-center gap-2">
                 <span className="shrink-0 text-[10px] font-semibold tracking-[0.08em] text-muted uppercase">Equipo</span>
@@ -760,7 +796,7 @@ export function ParleyBuilder({
                 {freeOpen ? (
                   <div className="border-t border-white/[0.06] p-2.5">
                     <FreeMarketPanel
-                      selections={visibleSelections.map(({ selection }) => selection)}
+                      selections={visibleSelections.filter(({ extra }) => !extra).map(({ selection }) => selection)}
                       sports={visibleSports}
                       team={activeTeam}
                       selectedIds={selectedIds}
@@ -994,7 +1030,13 @@ export function ParleyBuilder({
                           const list = alternatives[leg.id] ?? researchView[leg.id]?.options ?? []
                           if (list.length < 2) return null
                           // La pata actual siempre aparece (aunque venga de otra fuente).
-                          const current = list.some((option) => option.id === leg.id) ? list : [asParleyLeg(leg), ...list]
+                          // Si es la misma opción con otra id (agenda → DraftKings), ocupa su lugar sin repetirse.
+                          const own = asParleyLeg(leg)
+                          const current = list.some((option) => option.id === leg.id)
+                            ? list
+                            : list.some((option) => sameOption(option, leg))
+                              ? list.map((option) => (sameOption(option, leg) ? own : option))
+                              : [own, ...list]
                           return (
                             <label className="mt-1 block">
                               <span className="sr-only">Mercado de la pata {index + 1}</span>
@@ -1024,18 +1066,21 @@ export function ParleyBuilder({
                         {researchView[leg.id]?.suggestion ? (
                           (() => {
                             const suggestion = researchView[leg.id]?.suggestion as ParleyLeg
+                            const tightText = researchView[leg.id]?.tight
                             const probability = suggestion.investigacion?.probabilidad
                             return (
                               <button
                                 type="button"
                                 onClick={() => swapLeg(leg.id, suggestion)}
                                 className="mt-1 inline-flex max-w-full items-start gap-1 rounded-md border border-acid/30 bg-acid/10 px-1.5 py-0.5 text-left text-[10.5px] font-semibold text-acid transition hover:bg-acid/15 focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none"
-                                title={suggestion.investigacion?.conclusion}
+                                title={tightText ? `Cruce parejo: ${tightText}` : suggestion.investigacion?.conclusion}
                               >
                                 <SparklesIcon className="h-3 w-3 shrink-0" />
                                 <span className="min-w-0 break-words">
-                                  Pick con más respaldo: {suggestion.investigacion?.pick ?? choiceLabel(suggestion)}
-                                  {typeof probability === 'number' ? ` (${Math.round(probability * 100)}%)` : ''} · {suggestion.odds.toFixed(2)} est. · Usar
+                                  {tightText ? 'Cruce parejo · alternativa a Gana ML' : 'Pick con más respaldo'}:{' '}
+                                  {suggestion.investigacion?.pick ?? choiceLabel(suggestion)}
+                                  {typeof probability === 'number' ? ` (${Math.round(probability * 100)}%)` : ''} ·{' '}
+                                  {suggestion.odds.toFixed(2)} {suggestion.esDatoReal ? 'real' : 'est.'} · Usar
                                 </span>
                               </button>
                             )

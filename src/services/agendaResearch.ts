@@ -1,25 +1,94 @@
 import type { ParleyLeg } from '../types'
-import { researchPick, scoredOptionsFor } from '../utils/autoParley'
+import { researchPick, scoredOptionsFor, tightReasonFor, withResearch, type ScoredLeg } from '../utils/autoParley'
 import { prioritySortKey } from '../utils/competitionPriority'
 import { normalizeText } from '../utils/format'
 import { matchKeyOf } from '../utils/matchKey'
-import type { MatchResearch } from '../utils/matchResearch'
+import { RESEARCH_MARKETS, type MatchResearch, type TightReason } from '../utils/matchResearch'
 import { refFromLeg, type MatchRef } from './matchDetailService'
 import { loadResearch } from './researchService'
 
 /**
  * Investigación de los partidos de agenda (sin cuota de la API) antes de
- * generar los parleys del día: en lugar del "Gana ML" con cuota genérica
- * (2.20 / 3.20), cada partido investigado aporta
- * - el pick con más respaldo estadístico (Gana, Doble oportunidad, Ambos
- *   Marcan o Más/Menos 1.5 / 2.5), y
- * - el ganador de cada equipo con la cuota estimada por la investigación,
- * todo como "Cuota estimada · editable" y con su ficha de investigación.
+ * generar los parleys del día. En lugar del "Gana ML" con cuota genérica
+ * (2.20 / 3.20) en todos los partidos:
  *
- * Los partidos sin datos (o que no responden a tiempo) siguen con su cuota de
- * referencia: la generación nunca se bloquea. Solo se investigan los
- * `limit` partidos más prioritarios para no saturar ESPN / API-Sports.
+ * - Partido investigado y claro: el pick con más respaldo, alternativas de
+ *   otros mercados y el ganador de cada equipo con cuota estimada por datos.
+ * - Partido investigado y PAREJO (ningún lado llega al 55%, empates
+ *   frecuentes o rachas irregulares): sin "Gana ML"; doble oportunidad,
+ *   ambos marcan y más/menos goles.
+ * - Partido sin datos (fútbol): la cuota de referencia 2.20 / 3.20 ya es un
+ *   cruce parejo, así que se suman doble oportunidad, goles y ambos marcan
+ *   de referencia (modelo base), siempre como "Cuota estimada · editable".
+ *
+ * Nunca bloquea: lo que no responde a tiempo sigue con su referencia. Solo
+ * se investigan los `limit` partidos más prioritarios.
  */
+
+/** Mercados alternativos al pick (fútbol). */
+const ALTERNATIVE_MARKETS = new Set(['Gana o Empata', 'Ambos Marcan', 'Goles'])
+
+function asAgenda(leg: ParleyLeg, base: ParleyLeg): ParleyLeg {
+  // Mismo origen visible que la pata de agenda (escudos, liga, fuente).
+  return {
+    ...leg,
+    competition: base.competition,
+    ligaKey: base.ligaKey ?? leg.ligaKey,
+    escudos: base.escudos ?? leg.escudos,
+    origenAgenda: base.origenAgenda,
+    eventoId: base.eventoId,
+    cuotaManual: true,
+    cuotaEstimada: true,
+    esDatoReal: false,
+    fuenteDato: 'Cuota estimada' as const,
+  }
+}
+
+/** Mejor opción de un mercado distinto a los ya elegidos, dentro de un rango de probabilidad. */
+function alternative(scored: ScoredLeg[], used: Set<string>, min: number, max: number): ScoredLeg | null {
+  return (
+    scored
+      .filter((item): item is { leg: ParleyLeg; probability: number } => item.probability !== null)
+      .filter(({ leg }) => ALTERNATIVE_MARKETS.has(leg.market) && !used.has(leg.market))
+      .filter(({ leg }) => leg.market !== 'Goles' || /de (1|2)\.5$/.test(leg.line))
+      .filter(({ probability }) => probability >= min && probability <= max)
+      .sort((a, b) => b.probability - a.probability)[0] ?? null
+  )
+}
+
+/** Patas de un partido según la investigación (o el modelo base si no hay datos). */
+export function agendaMarketLegs(
+  ref: MatchRef,
+  base: ParleyLeg,
+  selections: ParleyLeg[],
+  research: MatchResearch | null,
+): { legs: ParleyLeg[]; tight: TightReason } {
+  const scored = scoredOptionsFor(ref, selections, null, research).filter(({ leg }) => !leg.esDatoReal && leg.odds > 1)
+  const tight = tightReasonFor(scored, ref, research)
+  const probabilityOf = (leg: ParleyLeg) => scored.find((item) => item.leg.id === leg.id)?.probability ?? null
+  const picked: ParleyLeg[] = []
+  const used = new Set<string>()
+  const add = (leg: ParleyLeg | null) => {
+    if (!leg || picked.some((item) => item.id === leg.id)) return
+    picked.push(leg)
+    used.add(leg.market)
+  }
+  if (research) add(researchPick(scored, research, { tight: tight !== null }))
+  // Alternativas: una probable (52%–85%) y otra de más cuota (38%–60%) para los niveles de riesgo.
+  add(alternative(scored, used, 0.52, 0.85)?.leg ?? null)
+  add(alternative(scored, used, 0.38, 0.6)?.leg ?? null)
+  if (!tight && research) {
+    // Partido claro: también el ganador de cada equipo (cuota estimada con datos).
+    for (const { leg } of scored) {
+      if (leg.market === 'Gana' && normalizeText(leg.selection) !== 'empate') add(leg)
+    }
+  }
+  const legs = picked
+    .filter((leg) => RESEARCH_MARKETS.has(leg.market))
+    .map((leg) => asAgenda(tight && research ? withResearch(leg, probabilityOf(leg), research, tight) : leg, base))
+  return { legs, tight }
+}
+
 export async function researchAgendaSelections(
   agendaLegs: ParleyLeg[],
   selections: ParleyLeg[],
@@ -28,8 +97,8 @@ export async function researchAgendaSelections(
     timeoutMs?: number
     load?: (ref: MatchRef) => Promise<MatchResearch | null>
   } = {},
-): Promise<{ legs: ParleyLeg[]; researched: number }> {
-  const { limit = 12, timeoutMs = 5000 } = options
+): Promise<{ legs: ParleyLeg[]; researched: number; tight: number }> {
+  const { limit = 16, timeoutMs = 5000 } = options
   const load = options.load ?? ((ref: MatchRef) => loadResearch(ref, { selections }))
 
   const groups = new Map<string, { ref: MatchRef; legs: ParleyLeg[] }>()
@@ -49,42 +118,32 @@ export async function researchAgendaSelections(
     .slice(0, limit)
 
   const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), timeoutMs))
-  const results = await Promise.all(
-    chosen.map(([key, group]) =>
-      Promise.race([load(group.ref).catch(() => null), timeout]).then((research) => [key, research] as const),
+  const results = new Map(
+    await Promise.all(
+      chosen.map(([key, group]) =>
+        Promise.race([load(group.ref).catch(() => null), timeout]).then((research) => [key, research] as const),
+      ),
     ),
   )
 
   const replaced = new Map<string, ParleyLeg[]>()
-  for (const [key, research] of results) {
-    if (!research) continue
-    const group = groups.get(key)
-    if (!group) continue
-    const base = group.legs[0]
-    const scored = scoredOptionsFor(group.ref, selections, null, research).filter(
-      ({ leg }) => !leg.esDatoReal && leg.odds > 1,
-    )
-    const pick = researchPick(scored, research)
-    const winners = scored
-      .filter(({ leg }) => leg.market === 'Gana' && normalizeText(leg.selection) !== 'empate')
-      .map(({ leg }) => leg)
-    const legs = [pick, ...winners]
-      .filter((leg): leg is ParleyLeg => leg !== null)
-      .filter((leg, index, list) => list.findIndex((item) => item.id === leg.id) === index)
-      // Mismo origen visible que la pata de agenda (escudos, liga, fuente).
-      .map((leg) => ({
-        ...leg,
-        competition: base.competition,
-        ligaKey: base.ligaKey ?? leg.ligaKey,
-        escudos: base.escudos ?? leg.escudos,
-        origenAgenda: base.origenAgenda,
-        eventoId: base.eventoId,
-        cuotaManual: true,
-        cuotaEstimada: true,
-        esDatoReal: false,
-        fuenteDato: 'Cuota estimada' as const,
-      }))
-    if (legs.length > 0) replaced.set(key, legs)
+  const extra = new Map<string, ParleyLeg[]>()
+  let researched = 0
+  let tightCount = 0
+  for (const [key, group] of groups) {
+    const research = results.get(key) ?? null
+    if (research) {
+      const { legs, tight } = agendaMarketLegs(group.ref, group.legs[0], selections, research)
+      if (legs.length === 0) continue
+      replaced.set(key, legs)
+      researched += 1
+      if (tight) tightCount += 1
+    } else if (group.ref.sport === 'futbol') {
+      // Sin datos: se conservan las patas de referencia y se suman otros mercados.
+      const { legs, tight } = agendaMarketLegs(group.ref, group.legs[0], selections, null)
+      if (legs.length > 0) extra.set(key, legs)
+      if (tight) tightCount += 1
+    }
   }
 
   const output: ParleyLeg[] = []
@@ -95,6 +154,11 @@ export async function researchAgendaSelections(
     const replacement = key ? replaced.get(key) : undefined
     if (!replacement) {
       output.push(leg)
+      const more = key ? extra.get(key) : undefined
+      if (key && more && !emitted.has(key)) {
+        emitted.add(key)
+        output.push(...more.filter((item) => !output.some((existing) => existing.id === item.id)))
+      }
       continue
     }
     if (key && !emitted.has(key)) {
@@ -102,5 +166,5 @@ export async function researchAgendaSelections(
       output.push(...replacement)
     }
   }
-  return { legs: output, researched: replaced.size }
+  return { legs: output, researched, tight: tightCount }
 }

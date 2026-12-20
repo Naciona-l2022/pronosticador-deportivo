@@ -4,7 +4,18 @@ import type { ParleyLeg } from '../types'
 import { normalizeText } from './format'
 import { marketInputFor, realQuotesFor, resolveOption } from './matchMarkets'
 import { buildPrediction, type MarketOption } from './matchModel'
-import { legResearchFor, pickBestOption, researchFromDetail, type MatchResearch } from './matchResearch'
+import { buildFreeLeg, type FreeMarketPick } from './freeMarket'
+import {
+  legResearchFor,
+  pickBestOption,
+  researchFromDetail,
+  tightMatchReason,
+  TIGHT_REASON_TEXT,
+  type MatchOutcome,
+  type MatchResearch,
+  type TightReason,
+} from './matchResearch'
+import { sameTeamName } from './parleySettlement'
 
 /**
  * "Armar parley con selección": el usuario marca 2 o más partidos y la app
@@ -14,36 +25,70 @@ import { legResearchFor, pickBestOption, researchFromDetail, type MatchResearch 
  *   copia guardada, o DraftKings vía ESPN) se usa esa.
  * - Si no (sin clave, 429, sin mercado), la pata lleva cuota ESTIMADA por el
  *   modelo, marcada como "Cuota estimada · editable". Nunca bloquea el armado.
+ * - En un cruce parejo (ningún lado llega al 55%, empates frecuentes o
+ *   rachas irregulares) no se fuerza "Gana ML": doble oportunidad, ambos
+ *   marcan o goles.
  * - Cada pata trae alternativas (ganador, doble oportunidad, goles, ambos
- *   marcan; en la NBA ganador, hándicap y puntos) para cambiar el mercado.
+ *   marcan, córners, amarillas, tiro al arco, atajadas; en la NBA ganador,
+ *   hándicap y puntos) para cambiar el mercado.
  */
 
 export { matchKeyOf } from './matchKey'
 
 /** Tarjetas del modelo que se ofrecen como mercado de cada pata (en orden). */
 const OPTION_CARDS: Record<MatchRef['sport'], string[]> = {
-  futbol: ['ganador', 'doble', 'goles-1.5', 'goles-2.5', 'goles-3.5', 'ambos'],
+  futbol: ['ganador', 'doble', 'goles-1.5', 'goles-2.5', 'goles-3.5', 'ambos', 'corners-10.5'],
   baloncesto: ['ganador'],
   tenis: ['ganador'],
 }
+
+/**
+ * Mercados editables de fútbol sin modelo propio (Amarillas, Tiro al Arco de
+ * Jugador, Atajadas del Arquero): cuota real si la API la trae; si no, la
+ * cuota estimada de referencia de «Mercado libre», marcada como editable.
+ */
+const EDITABLE_PICKS: FreeMarketPick[] = [
+  { market: 'Amarillas', target: 'partido', line: 'Más de 4.5' },
+  { market: 'Amarillas', target: 'partido', line: 'Menos de 4.5' },
+  { market: 'Tiro al Arco de Jugador', target: 'home', line: '1+ tiros al arco' },
+  { market: 'Tiro al Arco de Jugador', target: 'away', line: '1+ tiros al arco' },
+  { market: 'Atajadas del Arquero', target: 'home', line: '3+ atajadas' },
+  { market: 'Atajadas del Arquero', target: 'away', line: '3+ atajadas' },
+]
 
 export interface AutoLegChoices {
   /** Pata propuesta. */
   leg: ParleyLeg
   /** Todas las opciones del partido (incluye la propuesta). */
   options: ParleyLeg[]
+  /** Por qué el cruce se trató como parejo (no se forzó "Gana ML"), si aplica. */
+  tight: TightReason
 }
 
-/** Opción de mercado del partido con la probabilidad del modelo (null en patas reales extra). */
+/** Opción de mercado del partido con la probabilidad del modelo (null en patas reales extra y editables). */
 export interface ScoredLeg {
   leg: ParleyLeg
   probability: number | null
 }
 
 /** Agrega la ficha de investigación (y su nota) a una pata. */
-export function withResearch(leg: ParleyLeg, probability: number | null, research: MatchResearch | null): ParleyLeg {
-  if (!research) return leg
+export function withResearch(
+  leg: ParleyLeg,
+  probability: number | null,
+  research: MatchResearch | null,
+  tight: TightReason = null,
+): ParleyLeg {
+  if (!research) {
+    // Sin investigación: el motivo del cambio queda en la nota de la pata.
+    if (!tight || leg.market === 'Gana') return leg
+    const why = `Cruce parejo (${TIGHT_REASON_TEXT[tight]}): se evita "Gana ML"`
+    return { ...leg, note: leg.note ? `${why} · ${leg.note}` : why }
+  }
   const investigacion = legResearchFor(leg, probability, research)
+  if (tight) investigacion.parejo = TIGHT_REASON_TEXT[tight]
+  if (tight && leg.market !== 'Gana') {
+    investigacion.conclusion = `Cruce parejo (${TIGHT_REASON_TEXT[tight]}): se evita "Gana ML". ${investigacion.conclusion}`
+  }
   const note =
     !leg.esDatoReal && typeof probability === 'number'
       ? `Investigación ${investigacion.fuente} · prob. estimada ${Math.round(probability * 100)}% · cuota estimada editable (no de la API)`
@@ -53,9 +98,10 @@ export function withResearch(leg: ParleyLeg, probability: number | null, researc
 
 /**
  * Opciones de mercado de un partido, con cuota real si existe y, si no,
- * estimada por el modelo (con la investigación previa si hay datos). Las
- * patas reales de la app no cubiertas por el modelo (p. ej. córners de
- * API-Sports) se agregan al final.
+ * estimada por el modelo (con la investigación previa si hay datos). En
+ * fútbol se suman córners (modelo) y los mercados editables (Amarillas,
+ * Tiro al Arco de Jugador, Atajadas del Arquero). Las patas reales de la app
+ * no cubiertas se agregan al final.
  */
 export function scoredOptionsFor(
   ref: MatchRef,
@@ -76,12 +122,25 @@ export function scoredOptionsFor(
     if (points.length > 0) wanted.push(points[Math.floor(points.length / 2)].id)
   }
   const options: MarketOption[] = wanted.flatMap((id) => cards.find((card) => card.id === id)?.options ?? [])
-  const resolved = options.map((option) => ({
-    leg: withResearch(resolveOption(ref, option, quotes).leg, option.probability, research),
-    probability: option.probability,
-  }))
+  const resolved: ScoredLeg[] = options
+    // Córners: sin la opción "Igual" (se liquida como nula).
+    .filter((option) => !option.key.startsWith('c-e'))
+    .map((option) => ({
+      leg: withResearch(resolveOption(ref, option, quotes).leg, option.probability, research),
+      probability: option.probability,
+    }))
   const seen = new Set(resolved.map(({ leg }) => leg.id))
-  // Las patas reales ya usadas por una opción del modelo conservan su id.
+  if (ref.sport === 'futbol' && resolved.length > 0) {
+    const template = resolved[0].leg
+    const event = { key: ref.key, sport: ref.sport, event: template.event, home: ref.home, away: ref.away, template }
+    for (const pick of EDITABLE_PICKS) {
+      const leg = buildFreeLeg(event, pick, realLegs)
+      if (seen.has(leg.id) || !(leg.odds > 1)) continue
+      seen.add(leg.id)
+      resolved.push({ leg: withResearch(leg, null, research), probability: null })
+    }
+  }
+  // Las patas reales ya usadas por una opción conservan su id.
   const extraReal = realLegs
     .filter((leg) => !seen.has(leg.id))
     .map((leg) => ({ leg: withResearch(leg, null, research), probability: null }))
@@ -95,6 +154,17 @@ export function legOptionsFor(
   research: MatchResearch | null = null,
 ): ParleyLeg[] {
   return scoredOptionsFor(ref, selections, detail, research).map(({ leg }) => leg)
+}
+
+/** Probabilidades de victoria del partido según las opciones "Gana" del modelo. */
+export function outcomeOf(scored: ScoredLeg[], ref: Pick<MatchRef, 'home' | 'away'>): MatchOutcome | null {
+  const winner = (name: string) =>
+    scored.find((item) => item.leg.market === 'Gana' && item.probability !== null && sameTeamName(item.leg.selection, name))?.probability ?? null
+  const home = winner(ref.home)
+  const away = winner(ref.away)
+  if (home === null || away === null) return null
+  const draw = scored.find((item) => item.leg.market === 'Gana' && normalizeText(item.leg.selection) === 'empate')?.probability ?? null
+  return { home, draw, away }
 }
 
 /**
@@ -113,19 +183,30 @@ export function defaultLeg(options: ParleyLeg[]): ParleyLeg | null {
 }
 
 /**
- * Pata sugerida por la investigación: sin cuotas reales del partido, el
- * mercado con más respaldo estadístico (Gana, Doble oportunidad, Ambos
- * Marcan, Más/Menos 1.5 o 2.5) en lugar del ganador a ciegas.
+ * Mercado con más respaldo (Gana, Doble oportunidad, Ambos Marcan, Más/Menos
+ * 1.5 o 2.5): probabilidad del modelo y, si hay investigación, la frecuencia
+ * real. En un cruce parejo no se elige "Gana ML" si hay alternativa.
+ * `onlyReal` limita a cuotas reales.
  */
-export function researchPick(scored: ScoredLeg[], research: MatchResearch | null): ParleyLeg | null {
-  if (!research) return null
+export function researchPick(
+  scored: ScoredLeg[],
+  research: MatchResearch | null,
+  options: { tight?: boolean; onlyReal?: boolean } = {},
+): ParleyLeg | null {
   const pick = pickBestOption(
     scored
       .filter((item): item is { leg: ParleyLeg; probability: number } => item.probability !== null && item.leg.odds > 1)
+      .filter((item) => !options.onlyReal || item.leg.esDatoReal)
       .map(({ leg, probability }) => ({ leg, probability })),
     research,
+    options.tight ?? false,
   )
   return pick?.leg ?? null
+}
+
+/** Por qué el cruce es parejo (o null) con las opciones ya calculadas. */
+export function tightReasonFor(scored: ScoredLeg[], ref: Pick<MatchRef, 'home' | 'away'>, research: MatchResearch | null): TightReason {
+  return tightMatchReason(outcomeOf(scored, ref), research)
 }
 
 export function autoLegFor(
@@ -138,8 +219,30 @@ export function autoLegFor(
   const scored = scoredOptionsFor(ref, selections, detail, research)
   const options = scored.map(({ leg }) => leg)
   const hasReal = options.some((leg) => leg.esDatoReal && leg.odds > 1)
-  const leg = (!hasReal ? researchPick(scored, research) : null) ?? defaultLeg(options)
-  return leg ? { leg, options } : null
+  const tight = tightReasonFor(scored, ref, research)
+  let leg: ParleyLeg | null
+  if (!hasReal) {
+    // Sin cuotas: el mercado con más respaldo (en cruce parejo, sin "Gana ML").
+    leg = researchPick(scored, research, { tight: tight !== null }) ?? defaultLeg(options)
+  } else if (tight) {
+    // Cruce parejo con cuotas reales: primero otra cuota real (doble
+    // oportunidad, goles, ambos marcan) y si no, la estimada más coherente.
+    const realAlternative = researchPick(scored, research, { tight: true, onlyReal: true })
+    const estimated = researchPick(scored, research, { tight: true })
+    leg =
+      realAlternative && realAlternative.market !== 'Gana'
+        ? realAlternative
+        : estimated && estimated.market !== 'Gana'
+          ? estimated
+          : defaultLeg(options)
+  } else {
+    leg = defaultLeg(options)
+  }
+  if (leg && tight && leg.market !== 'Gana') {
+    const probability = scored.find((item) => item.leg.id === leg?.id)?.probability ?? null
+    leg = withResearch(leg, probability, research, tight)
+  }
+  return leg ? { leg, options, tight } : null
 }
 
 export interface AutoTicket {

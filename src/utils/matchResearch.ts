@@ -1,6 +1,7 @@
 import type { FormResult, LegResearch, ParleyLeg, Sport } from '../types'
 import type { FormGame, HeadToHeadGame, MatchDetail, StandingRow } from '../services/matchDetailService'
 import { sameTeamName } from './parleySettlement'
+import { normalizeText } from './format'
 
 /**
  * Motor de investigación previa al partido ("ficha de investigación").
@@ -473,27 +474,80 @@ export interface ScoredOption {
 /** Rango de probabilidad en que una sugerencia aporta (ni obvia ni improbable). */
 const PICK_MIN = 0.52
 const PICK_MAX = 0.85
+/** Por debajo de esta probabilidad de victoria directa, el cruce se trata como parejo. */
+export const TIGHT_WIN_PROBABILITY = 0.55
+
+/** Probabilidades 1X2 (o sin empate) del partido. */
+export interface MatchOutcome {
+  home: number
+  draw: number | null
+  away: number
+}
+
+export type TightReason = 'probabilidad' | 'empates' | 'irregular' | null
+
+/**
+ * Cruce parejo o difícil: ningún lado llega al 55% de victoria directa, hay
+ * empates frecuentes (racha o H2H) o ambas rachas son irregulares. En esos
+ * partidos no se fuerza "Gana ML": se prefieren Doble oportunidad, Ambos
+ * Marcan o Más/Menos goles.
+ */
+export function tightMatchReason(outcome: MatchOutcome | null, research: MatchResearch | null): TightReason {
+  const top = outcome ? Math.max(outcome.home, outcome.away) : null
+  if (top !== null && top < TIGHT_WIN_PROBABILITY) return 'probabilidad'
+  if (!research || research.sport !== 'futbol') return null
+  const count = (team: TeamResearch, result: FormResult) => team.form.filter((item) => item === result).length
+  const draws = count(research.home, 'E') + count(research.away, 'E')
+  const h2h = research.h2h
+  if (draws >= 4 || (h2h && h2h.games >= 3 && h2h.draws / h2h.games >= 0.4)) return 'empates'
+  // Racha irregular: alterna victorias y derrotas (≥2 de cada una en 5).
+  const irregular = (team: TeamResearch) => team.form.length >= 4 && count(team, 'V') >= 2 && count(team, 'D') >= 2
+  if (irregular(research.home) && irregular(research.away) && (top === null || top < 0.65)) return 'irregular'
+  return null
+}
+
+export function isTightMatch(outcome: MatchOutcome | null, research: MatchResearch | null): boolean {
+  return tightMatchReason(outcome, research) !== null
+}
+
+export const TIGHT_REASON_TEXT: Record<Exclude<TightReason, null>, string> = {
+  probabilidad: `ningún equipo llega al ${Math.round(TIGHT_WIN_PROBABILITY * 100)}% de victoria directa`,
+  empates: 'empates frecuentes en la racha o el H2H',
+  irregular: 'rachas irregulares de los dos equipos',
+}
 
 /**
  * Elige el mercado con más respaldo: probabilidad del modelo (75%) y
- * frecuencia real en los últimos partidos / H2H (25%). Se descartan picks
- * obvios (más de 85%, cuota estimada < ~1.12) y los que no llegan al 52%.
+ * frecuencia real en los últimos partidos / H2H (25%; sin investigación,
+ * solo la probabilidad). Se descartan picks obvios (más de 85%, cuota
+ * estimada < ~1.12) y los que no llegan al 52%. En un cruce parejo
+ * (`tight`) no se elige "Gana ML" si hay otra opción válida.
  */
 export function pickBestOption(
   options: { leg: ParleyLeg; probability: number }[],
-  research: MatchResearch,
+  research: MatchResearch | null,
+  tight = false,
 ): ScoredOption | null {
   const candidates = options
     .filter(({ leg }) => RESEARCH_MARKETS.has(leg.market))
-    .filter(({ leg }) => leg.market !== 'Gana' || side(research, leg.selection) !== null)
+    .filter(({ leg }) => leg.market !== 'Gana' || normalizeText(leg.selection) !== 'empate')
+    .filter(({ leg }) => leg.market !== 'Gana' || !research || side(research, leg.selection) !== null)
     .filter(({ leg }) => leg.market !== 'Goles' || /de (1|2)\.5$/.test(leg.line))
     .map(({ leg, probability }) => {
-      const evidence = optionEvidence(leg, research)
+      const evidence = research ? optionEvidence(leg, research) : null
       return { leg, probability, evidence, score: 0.75 * probability + 0.25 * (evidence ?? probability) }
     })
-  const inRange = candidates.filter((item) => item.probability >= PICK_MIN && item.probability <= PICK_MAX)
-  const pool = inRange.length > 0 ? inRange : candidates.filter((item) => item.probability >= PICK_MIN && item.probability <= 0.9)
-  return pool.sort((a, b) => b.score - a.score || b.probability - a.probability)[0] ?? null
+  const valid = (item: ScoredOption, max: number) => item.probability >= PICK_MIN && item.probability <= max
+  const choose = (list: ScoredOption[]) => {
+    const inRange = list.filter((item) => valid(item, PICK_MAX))
+    const pool = inRange.length > 0 ? inRange : list.filter((item) => valid(item, 0.9))
+    return pool.sort((a, b) => b.score - a.score || b.probability - a.probability)[0] ?? null
+  }
+  if (tight) {
+    const withoutWinner = choose(candidates.filter((item) => item.leg.market !== 'Gana'))
+    if (withoutWinner) return withoutWinner
+  }
+  return choose(candidates)
 }
 
 function formatRate(value: number): string {

@@ -291,6 +291,46 @@ function buildPool(selections: ParleyLeg[], maxTier: CompetitionTier = 3): PoolS
   return pool
 }
 
+/** Por debajo de esta probabilidad de victoria directa, el cruce es parejo. */
+const TIGHT_WIN = 0.55
+
+/** Probabilidad de victoria de cada lado ("Gana") de un partido: investigación o cuotas. */
+function winProbabilities(legs: ParleyLeg[]): number[] {
+  const winners = legs.filter((leg) => leg.market === 'Gana' && normalizeText(leg.selection) !== 'empate' && leg.odds > 1)
+  const draw = legs.find((leg) => leg.market === 'Gana' && normalizeText(leg.selection) === 'empate' && leg.odds > 1)
+  // Con 1X2 completo se quita el margen de la casa; si no, 1 / (cuota · 1.05).
+  const total = draw && winners.length === 2 ? [...winners, draw].reduce((sum, leg) => sum + 1 / leg.odds, 0) : null
+  return winners.map((leg) => {
+    const researched = leg.investigacion?.probabilidad
+    if (typeof researched === 'number') return researched
+    return total ? 1 / leg.odds / total : 1 / (leg.odds * 1.05)
+  })
+}
+
+/**
+ * Cruces parejos o difíciles (ningún lado llega al 55% o la investigación
+ * marca empates frecuentes / rachas irregulares): si el partido tiene otros
+ * mercados (doble oportunidad, ambos marcan, goles…), sus "Gana ML" salen
+ * del grupo para no forzar el ganador. Sin alternativas, se conservan.
+ */
+function preferCoherentMarkets(candidates: ParleyLeg[]): ParleyLeg[] {
+  const byEvent = new Map<string, ParleyLeg[]>()
+  for (const leg of candidates) {
+    const key = normalizeText(leg.event)
+    byEvent.set(key, [...(byEvent.get(key) ?? []), leg])
+  }
+  const dropWinners = new Set<string>()
+  for (const [key, legs] of byEvent) {
+    if (!legs.some((leg) => leg.market !== 'Gana')) continue
+    const probabilities = winProbabilities(legs)
+    const tight =
+      legs.some((leg) => Boolean(leg.investigacion?.parejo)) ||
+      (probabilities.length > 0 && Math.max(...probabilities) < TIGHT_WIN)
+    if (tight) dropWinners.add(key)
+  }
+  return candidates.filter((leg) => leg.market !== 'Gana' || !dropWinners.has(normalizeText(leg.event)))
+}
+
 /** Menor puntaje = mejor propuesta. */
 function comboScore(combo: Combo): number {
   const sports = new Set(combo.legs.map((leg) => leg.sport)).size
@@ -300,6 +340,8 @@ function comboScore(combo: Combo): number {
   // Prioridad de competición: cada pata de liga normal o menor resta puntos.
   const tierPenalty =
     combo.legs.reduce((total, leg) => total + competitionTier(leg), 0) / combo.legs.length
+  // No llenar el parley solo con "Gana ML": penaliza más de la mitad de ganadores.
+  const winnerShare = combo.legs.filter((leg) => leg.market === 'Gana').length / combo.legs.length
 
   return (
     Math.abs(Math.log(combo.totalOdds / TARGET_ODDS[combo.risk])) +
@@ -307,7 +349,8 @@ function comboScore(combo: Combo): number {
     (sports - 1) * 0.14 -
     (markets - 1) * 0.06 -
     liveShare * 0.35 +
-    tierPenalty * 0.3
+    tierPenalty * 0.3 +
+    Math.max(0, winnerShare - 0.5) * 0.8
   )
 }
 
@@ -572,10 +615,10 @@ export function generateDailyParleys({
   const agendaEvents = new Set(agenda.map((leg) => normalizeText(leg.event)))
   for (const leg of todayReal.selections) agendaEvents.delete(normalizeText(leg.event))
   const today: TodayPool = { ...todayReal, agendaEvents: agendaEvents.size }
-  const candidates = [
+  const candidates = preferCoherentMarkets([
     ...todayReal.selections,
     ...agenda.filter((leg) => agendaEvents.has(normalizeText(leg.event))),
-  ]
+  ])
   // Juveniles, reservas y filiales quedan fuera mientras haya al menos 2
   // partidos profesionales (de cualquier liga de primera o segunda división).
   const professionalEvents = new Set(
