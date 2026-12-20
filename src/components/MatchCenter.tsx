@@ -34,7 +34,9 @@ import type { TicketLegRef } from './ParleyBuilder'
 import { agendaManualLeg } from '../utils/agendaLegs'
 import { CompetitionBadge, TeamCrest } from './TeamCrest'
 import { MatchDetail } from './MatchDetail'
-import { refFromCenterMatch } from '../services/matchDetailService'
+import { refFromCenterMatch, type MatchRef } from '../services/matchDetailService'
+import { MatchPickBar, MatchPickToggle } from './MatchPickBar'
+import { matchKeyOf } from '../utils/autoParley'
 import { competitionTier, prioritySortKey } from '../utils/competitionPriority'
 
 interface MatchCenterProps {
@@ -51,6 +53,14 @@ interface MatchCenterProps {
   onDayChange?: (dayKey: string) => void
   /** Lleva la vista a la lista de parleys del día elegido. */
   onShowDayParleys?: () => void
+  /** Partidos marcados para "Armar parley con selección" (claves de matchKeyOf). */
+  pickedKeys?: ReadonlySet<string>
+  pickedCount?: number
+  pickedHidden?: number
+  buildingPicked?: boolean
+  onTogglePick?: (match: MatchRef) => void
+  onClearPicks?: () => void
+  onBuildPicked?: () => void
 }
 
 type StatusTab = 'todos' | 'live' | 'finished' | 'upcoming'
@@ -335,12 +345,16 @@ function MatchRow({
   ticketIds,
   onPick,
   onOpen,
+  picked,
+  onTogglePick,
 }: {
   match: CenterMatch
   selections: ParleyLeg[]
   ticketIds: ReadonlySet<string>
   onPick: (selection: ParleyLeg) => void
   onOpen: (match: CenterMatch) => void
+  picked: boolean
+  onTogglePick?: (match: CenterMatch) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const showScore =
@@ -391,6 +405,9 @@ function MatchRow({
           >
             {tag.label}
           </span>
+          {canBet && onTogglePick ? (
+            <MatchPickToggle picked={picked} onToggle={() => onTogglePick(match)} label={`${match.home} vs ${match.away}`} />
+          ) : null}
           {canBet ? (
             <button
               type="button"
@@ -526,6 +543,13 @@ export function MatchCenter({
   onFinishedScores,
   onDayChange,
   onShowDayParleys,
+  pickedKeys,
+  pickedCount = 0,
+  pickedHidden = 0,
+  buildingPicked = false,
+  onTogglePick,
+  onClearPicks,
+  onBuildPicked,
 }: MatchCenterProps) {
   // Fecha de hoy (Bogotá) fijada al montar.
   const [todayKey] = useState(() => bogotaDateKey(Date.now()))
@@ -992,6 +1016,16 @@ export function MatchCenter({
             })}
           </div>
 
+          {onTogglePick && onClearPicks && onBuildPicked ? (
+            <MatchPickBar
+              className="mx-3 mt-2.5 sm:mx-4"
+              count={pickedCount}
+              hiddenByFilter={pickedHidden}
+              building={buildingPicked}
+              onClear={onClearPicks}
+              onBuild={onBuildPicked}
+            />
+          ) : null}
           {pendingSwap && !detailMatch ? swapAlert : null}
 
           {showSouthAmerica ? <SouthAmericaPanel leagues={southAmericaWindow} /> : null}
@@ -1049,6 +1083,8 @@ export function MatchCenter({
                             ticketIds={ticketIds}
                             onPick={pick}
                             onOpen={setDetailMatch}
+                            picked={pickedKeys?.has(matchKeyOf(match)) ?? false}
+                            onTogglePick={onTogglePick ? (item) => onTogglePick(refFromCenterMatch(item)) : undefined}
                           />
                         ))}
                       </ul>

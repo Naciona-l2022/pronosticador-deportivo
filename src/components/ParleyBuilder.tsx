@@ -14,7 +14,10 @@ import { addDays, bogotaDateKey, formatLocalTime, formatRelativeKickoff } from '
 import { RiskBadge } from './RiskBadge'
 import { LegCrest } from './TeamCrest'
 import { MatchDetail } from './MatchDetail'
-import { refFromLeg } from '../services/matchDetailService'
+import { refFromLeg, type MatchRef } from '../services/matchDetailService'
+import { MatchPickBar, MatchPickToggle } from './MatchPickBar'
+import { matchKeyOf } from '../utils/autoParley'
+import { MARKET_LABELS } from '../utils/parley'
 import {
   ChartIcon,
   CheckIcon,
@@ -34,6 +37,14 @@ interface ParleyBuilderProps {
   ticketRequest?: BuilderTicketRequest | null
   /** Informa las selecciones que hay en el ticket. */
   onTicketChange?: (legs: TicketLegRef[]) => void
+  /** "Armar parley con selección": partidos marcados (claves de matchKeyOf). */
+  pickedKeys?: ReadonlySet<string>
+  pickedCount?: number
+  pickedHidden?: number
+  buildingPicked?: boolean
+  onTogglePick?: (match: MatchRef) => void
+  onClearPicks?: () => void
+  onBuildPicked?: () => void
 }
 
 export interface TicketLegRef {
@@ -50,6 +61,10 @@ export interface BuilderTicketRequest {
   action: 'add' | 'remove' | 'replace' | 'load'
   /** Patas a cargar con 'load'. */
   legs?: ParleyLeg[]
+  /** Con 'load': mercados alternativos de cada pata (por id de la pata). */
+  alternatives?: Record<string, ParleyLeg[]>
+  /** Con 'load': aviso a mostrar sobre el ticket armado. */
+  message?: string
   /** Cambia en cada pedido para poder repetir la misma acción. */
   nonce: number
 }
@@ -110,6 +125,32 @@ function inDayWindow(selection: ParleyLeg, window: DayWindow, now = Date.now()):
   return day === (window === 'hoy' ? today : addDays(today, 1))
 }
 
+/** Texto corto de una opción de mercado para el selector del ticket. */
+function choiceLabel(leg: ParleyLeg): string {
+  const odds = leg.odds > 1 ? `${leg.odds.toFixed(2)} ${leg.esDatoReal ? 'real' : 'est.'}` : 'sin cuota'
+  const what = (() => {
+    switch (leg.market) {
+      case 'Gana':
+        return `Ganador: ${leg.selection}`
+      case 'Gana o Empata':
+        return `Doble oportunidad: ${leg.selection} o empate`
+      case 'Sin empate':
+        return 'Doble oportunidad: 12 (sin empate)'
+      case 'Goles':
+      case 'Puntos totales':
+      case 'Tiros de Esquina':
+        return `${MARKET_LABELS[leg.market]}: ${leg.line}`
+      case 'Ambos Marcan':
+        return `Ambos marcan: ${leg.line}`
+      case 'Hándicap':
+        return `Hándicap: ${leg.selection} ${leg.line}`
+      default:
+        return `${MARKET_LABELS[leg.market]}: ${leg.selection} ${leg.line}`
+    }
+  })()
+  return `${what} · ${odds}`
+}
+
 /** Equipos de un partido "Local vs Visitante". */
 function eventTeams(event: string): string[] {
   const sides = parseEvent(event)
@@ -131,6 +172,13 @@ export function ParleyBuilder({
   onAdd,
   ticketRequest = null,
   onTicketChange,
+  pickedKeys,
+  pickedCount = 0,
+  pickedHidden = 0,
+  buildingPicked = false,
+  onTogglePick,
+  onClearPicks,
+  onBuildPicked,
 }: ParleyBuilderProps) {
   // Solo partidos reales de hoy o mañana (hora de Colombia) que no han terminado.
   // Filtro estricto: solo el deporte elegido en la cabecera y la ventana de
@@ -207,6 +255,9 @@ export function ParleyBuilder({
     initialBuilderLegs(visibleSelections),
   )
   const [title, setTitle] = useState('')
+  // Mercados alternativos de las patas armadas con "Armar parley con selección".
+  const [alternatives, setAlternatives] = useState<Record<string, ParleyLeg[]>>({})
+  const [autoNotice, setAutoNotice] = useState<string | null>(null)
   const [lastAdded, setLastAdded] = useState<string | null>(null)
   const [previousSport, setPreviousSport] = useState(sport)
   const [handledNonce, setHandledNonce] = useState(ticketRequest?.nonce ?? 0)
@@ -232,6 +283,8 @@ export function ParleyBuilder({
     if (action === 'load') {
       const loaded = (ticketRequest.legs ?? [selection]).filter((leg) => sport === 'todos' || leg.sport === sport)
       setLegs(loaded.map(toBuilderLeg))
+      setAlternatives(ticketRequest.alternatives ?? {})
+      setAutoNotice(ticketRequest.message ?? null)
       setOpen(true)
       setLastAdded(null)
     } else if (action !== 'remove' && sport !== 'todos' && selection.sport !== sport) {
@@ -319,6 +372,18 @@ export function ParleyBuilder({
     setLegs((current) => current.filter((leg) => leg.id !== id))
   }
 
+  /** Cambia el mercado de una pata armada automáticamente (misma posición). */
+  function swapLeg(oldId: string, next: ParleyLeg) {
+    if (oldId === next.id || legs.some((leg) => leg.id === next.id)) return
+    setLegs((current) => current.map((leg) => (leg.id === oldId ? toBuilderLeg(next) : leg)))
+    setAlternatives((current) => {
+      const list = current[oldId]
+      if (!list) return current
+      const rest = Object.fromEntries(Object.entries(current).filter(([key]) => key !== oldId))
+      return { ...rest, [next.id]: list }
+    })
+  }
+
   function updateOdds(id: string, value: string) {
     setLegs((current) =>
       current.map((leg) => (leg.id === id ? { ...leg, oddsInput: value } : leg)),
@@ -338,6 +403,8 @@ export function ParleyBuilder({
   function resetBuilder() {
     setLegs([])
     setTitle('')
+    setAlternatives({})
+    setAutoNotice(null)
   }
 
   function handleAdd() {
@@ -389,6 +456,8 @@ export function ParleyBuilder({
     setLastAdded(newParley.title)
     setLegs([])
     setTitle('')
+    setAlternatives({})
+    setAutoNotice(null)
     setOpen(false)
   }
 
@@ -480,6 +549,16 @@ export function ParleyBuilder({
                   estimada · editable: ajústala con la de tu casa en el ticket, o usa «Mercado libre»
                   para otros mercados.
                 </p>
+              ) : null}
+              {onTogglePick && onClearPicks && onBuildPicked ? (
+                <MatchPickBar
+                  className="mt-2"
+                  count={pickedCount}
+                  hiddenByFilter={pickedHidden}
+                  building={buildingPicked}
+                  onClear={onClearPicks}
+                  onBuild={onBuildPicked}
+                />
               ) : null}
               <div
                 role="group"
@@ -704,6 +783,19 @@ export function ParleyBuilder({
                               </span>
                             </span>
                           </button>
+                          {(() => {
+                            const ref = refFromLeg(selection)
+                            return ref && onTogglePick && !started ? (
+                              <span className="flex shrink-0 items-start border-l border-white/[0.06] px-1.5 pt-2">
+                                <MatchPickToggle
+                                  compact
+                                  picked={pickedKeys?.has(matchKeyOf(ref)) ?? false}
+                                  onToggle={() => onTogglePick(ref)}
+                                  label={selection.event}
+                                />
+                              </span>
+                            ) : null
+                          })()}
                           {refFromLeg(selection) ? (
                             <button
                               type="button"
@@ -754,6 +846,11 @@ export function ParleyBuilder({
                 />
               </label>
 
+              {autoNotice && legs.length > 0 ? (
+                <p className="mt-2 rounded-lg border border-acid/20 bg-acid/[0.06] px-2.5 py-1.5 text-[10.5px] leading-snug text-slate-200" aria-live="polite">
+                  {autoNotice}
+                </p>
+              ) : null}
               {legs.length === 0 ? (
                 <div className="mt-3 rounded-lg border border-dashed border-line p-5 text-center">
                   <p className="text-[11.5px] text-slate-400">
@@ -781,6 +878,25 @@ export function ParleyBuilder({
                         <p className="text-[10.5px] leading-snug break-words text-slate-400">
                           {leg.event} · {leg.market} {leg.line}
                         </p>
+                        {alternatives[leg.id] && alternatives[leg.id].length > 1 ? (
+                          <label className="mt-1 block">
+                            <span className="sr-only">Mercado de la pata {index + 1}</span>
+                            <select
+                              value={leg.id}
+                              onChange={(event) => {
+                                const next = alternatives[leg.id].find((option) => option.id === event.target.value)
+                                if (next) swapLeg(leg.id, next)
+                              }}
+                              className="h-7 w-full max-w-full rounded-md border border-line bg-base/70 px-1.5 text-[11px] text-slate-100 outline-none focus:border-acid/50 focus:ring-2 focus:ring-acid/20"
+                            >
+                              {alternatives[leg.id].map((option) => (
+                                <option key={option.id} value={option.id} disabled={option.id !== leg.id && selectedIds.has(option.id)}>
+                                  {choiceLabel(option)}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ) : null}
                         {leg.esDatoReal && leg.cuotaEnCache ? (
                           <p className="text-[10px] leading-snug text-sky-300/90" title="Cuota real guardada en caché">
                             Cuota en caché · confírmala con tu casa

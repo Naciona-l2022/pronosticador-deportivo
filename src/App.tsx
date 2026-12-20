@@ -48,6 +48,8 @@ import {
   type ParleyDayView,
 } from './utils/parleyDay'
 import { bogotaDateKey } from './utils/week'
+import { loadMatchDetail, type MatchRef } from './services/matchDetailService'
+import { buildAutoTicket, matchKeyOf } from './utils/autoParley'
 
 const STAKE_STORAGE_KEY = 'pronosticador-pro:stake'
 /**
@@ -263,6 +265,9 @@ function App({ headerActions, uid = null }: AppProps) {
   // vuelve a evaluar la liquidación automática.
   const handleFinishedScores = useCallback(() => setSettlementTick((value) => value + 1), [])
   const handleTicketChange = useCallback((legs: TicketLegRef[]) => setTicketLegs(legs), [])
+  // "Armar parley con selección": partidos marcados a mano (2 o más).
+  const [pickedMatches, setPickedMatches] = useState<MatchRef[]>([])
+  const [buildingPicked, setBuildingPicked] = useState(false)
 
   // Carga inicial y recargas manuales de la fuente deportiva.
   useEffect(() => {
@@ -345,6 +350,61 @@ function App({ headerActions, uid = null }: AppProps) {
       nonce: (current?.nonce ?? 0) + 1,
     }))
     window.setTimeout(scrollToBuilder, 50)
+  }
+
+  const pickedKeys = useMemo(() => new Set(pickedMatches.map(matchKeyOf)), [pickedMatches])
+  const pickedInScope = pickedMatches.filter((ref) => filters.sport === 'todos' || ref.sport === filters.sport)
+  const pickedHidden = pickedMatches.length - pickedInScope.length
+
+  function togglePickedMatch(ref: MatchRef) {
+    const key = matchKeyOf(ref)
+    setPickedMatches((current) =>
+      current.some((item) => matchKeyOf(item) === key)
+        ? current.filter((item) => matchKeyOf(item) !== key)
+        : [...current, ref],
+    )
+  }
+
+  function clearPickedMatches() {
+    setPickedMatches([])
+  }
+
+  /** Arma el ticket con una pata automática por cada partido marcado. */
+  async function buildFromPicked() {
+    if (pickedInScope.length < 2 || buildingPicked) return
+    setBuildingPicked(true)
+    try {
+      const ticket = await buildAutoTicket(pickedInScope, availableSelections, loadMatchDetail)
+      if (ticket.legs.length === 0) return
+      const estimated = ticket.legs.length - ticket.realCount
+      const details = [
+        ticket.realCount > 0 ? `${ticket.realCount} con cuota real` : null,
+        estimated > 0 ? `${estimated} con cuota estimada · editable` : null,
+      ].filter(Boolean)
+      const skippedNote = ticket.skipped > 0 ? ` (${ticket.skipped} sin datos suficientes)` : ''
+      const message = `Parley armado con ${ticket.legs.length} partido${ticket.legs.length === 1 ? '' : 's'}: ${details.join(', ')}${skippedNote}. Cambia el mercado de cada pata o edita la cuota antes de guardar.`
+      setTicketRequest((current) => ({
+        selection: ticket.legs[0],
+        action: 'load',
+        legs: ticket.legs,
+        alternatives: ticket.alternatives,
+        message,
+        nonce: (current?.nonce ?? 0) + 1,
+      }))
+      window.setTimeout(scrollToBuilder, 50)
+    } finally {
+      setBuildingPicked(false)
+    }
+  }
+
+  const pickProps = {
+    pickedKeys,
+    pickedCount: pickedInScope.length,
+    pickedHidden,
+    buildingPicked,
+    onTogglePick: togglePickedMatch,
+    onClearPicks: clearPickedMatches,
+    onBuildPicked: () => void buildFromPicked(),
   }
 
   function scrollToParleys() {
@@ -805,6 +865,7 @@ function App({ headerActions, uid = null }: AppProps) {
             onFinishedScores={handleFinishedScores}
             onDayChange={showParleysOfDay}
             onShowDayParleys={scrollToParleys}
+            {...pickProps}
           />
 
           <DailyGenerator
@@ -826,6 +887,7 @@ function App({ headerActions, uid = null }: AppProps) {
             onAdd={addCustomParley}
             ticketRequest={ticketRequest}
             onTicketChange={handleTicketChange}
+            {...pickProps}
           />
 
           <div className="mt-7 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line/60 pb-3">
