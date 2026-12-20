@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useAgendaMatches } from '../hooks/useAgendaMatches'
 import type { Parley, ParleyLeg, RiskFilter, Sport, SportFilter } from '../types'
 import { agendaEstimatedSelections, buildFallbackProposals } from '../utils/fallbackProposals'
+import { researchAgendaSelections } from '../services/agendaResearch'
 import { formatCurrency, formatOdds } from '../utils/format'
 import { RISK_ORDER, RISK_META, SPORTS_META, SPORT_ORDER } from '../utils/parley'
 import { calculatePayout } from '../utils/parleyCalculator'
@@ -61,15 +62,27 @@ export function DailyGenerator({
 
   async function handleGenerate() {
     let latestSelections = selections
+    setLoading(true)
     if (onRequestSelections) {
-      setLoading(true)
       try {
         latestSelections = await onRequestSelections()
       } catch {
         // Si la consulta falla se generan con las selecciones ya cargadas.
-      } finally {
-        setLoading(false)
       }
+    }
+    // Investigación previa de los partidos de agenda sin cuota de la API
+    // (forma, goles, tabla y H2H): reemplaza el "Gana" con cuota genérica por
+    // el pick con más respaldo y cuotas estimadas con datos. Nunca bloquea.
+    let agendaSelections = agendaEstimatedSelections(agenda.matches, latestSelections, sports)
+    let researched = 0
+    try {
+      const enriched = await researchAgendaSelections(agendaSelections, latestSelections, { limit: 12, timeoutMs: 5000 })
+      agendaSelections = enriched.legs
+      researched = enriched.researched
+    } catch {
+      // Sin investigación: cuotas de referencia.
+    } finally {
+      setLoading(false)
     }
 
     const result = generateDailyParleys({
@@ -77,11 +90,15 @@ export function DailyGenerator({
       existingParleys,
       sport,
       risk,
-      agendaSelections: agendaEstimatedSelections(agenda.matches, latestSelections, sports),
+      agendaSelections,
     })
+    const researchNote =
+      researched > 0
+        ? ` Investigación previa de ${researched} ${researched === 1 ? 'partido' : 'partidos'} de agenda (forma, goles, tabla y H2H).`
+        : ''
     if (result.parleys.length > 0) {
       onGenerate(result.parleys)
-      setMessage({ text: result.message, tone: 'success' })
+      setMessage({ text: `${result.message}${researchNote}`, tone: 'success' })
       return
     }
     setMessage({ text: result.message, tone: 'warning' })
@@ -145,7 +162,7 @@ export function DailyGenerator({
         >
           <PlusIcon className="h-3.5 w-3.5" />
           {loading
-            ? 'Consultando cuotas…'
+            ? 'Consultando cuotas e investigando partidos…'
             : today.events + agendaEvents < 2
               ? 'Buscar partidos de hoy y mañana'
               : sport === 'todos'

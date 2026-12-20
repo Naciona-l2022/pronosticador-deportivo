@@ -635,3 +635,98 @@ export async function accountStatus(env: ApiSportsEnv, sport: ApiSportsSport): P
     peticiones: requests ? { hoy: num(requests.current), limiteDia: num(requests.limit_day) } : null,
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Investigación previa (predictions de API-Football)                  */
+/* ------------------------------------------------------------------ */
+
+/** Consultas del día que se reservan para los tableros de cuotas. */
+export const RESEARCH_RESERVE = 30
+/** Investigación de un partido: 24 h (forma y H2H no cambian antes del partido). */
+export const RESEARCH_TTL = 24 * 60 * 60
+
+function numberOf(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'string' && value.trim()) {
+    const parsed = Number.parseFloat(value.replace('%', '').replace(',', '.'))
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
+function pathOf(value: unknown, ...keys: string[]): unknown {
+  let current = value
+  for (const key of keys) {
+    if (!isRecord(current)) return null
+    current = current[key]
+  }
+  return current
+}
+
+export interface ResearchTeam {
+  name: string
+  form: string
+  last5: { goalsFor: number | null; goalsAgainst: number | null; games: number | null }
+  season: { played: number | null; goalsForAvg: number | null; goalsAgainstAvg: number | null }
+}
+
+export interface ResearchPayload {
+  fixture: string
+  home: ResearchTeam
+  away: ResearchTeam
+  h2h: { date: string; home: string; away: string; homeGoals: number; awayGoals: number }[]
+  percent: { home: number; draw: number; away: number } | null
+}
+
+function researchTeam(team: unknown): ResearchTeam | null {
+  const name = text(pathOf(team, 'name'))
+  if (!name) return null
+  const form = text(pathOf(team, 'league', 'form')) ?? ''
+  return {
+    name,
+    // Solo los últimos 5 de la temporada (W/D/L).
+    form: form.replace(/[^WDL]/gi, '').slice(-5).toUpperCase(),
+    last5: {
+      goalsFor: numberOf(pathOf(team, 'last_5', 'goals', 'for', 'total')),
+      goalsAgainst: numberOf(pathOf(team, 'last_5', 'goals', 'against', 'total')),
+      games: numberOf(pathOf(team, 'last_5', 'played')) ?? (form ? Math.min(5, form.replace(/[^WDL]/gi, '').length) : null),
+    },
+    season: {
+      played: numberOf(pathOf(team, 'league', 'fixtures', 'played', 'total')),
+      goalsForAvg: numberOf(pathOf(team, 'league', 'goals', 'for', 'average', 'total')),
+      goalsAgainstAvg: numberOf(pathOf(team, 'league', 'goals', 'against', 'average', 'total')),
+    },
+  }
+}
+
+/**
+ * Respuesta compacta de /predictions?fixture=ID: forma, promedios, H2H
+ * terminados (máx. 5) y el % 1X2 de API-Sports. Null si no trae equipos.
+ */
+export function normalizePrediction(fixture: string, item: unknown): ResearchPayload | null {
+  const home = researchTeam(pathOf(item, 'teams', 'home'))
+  const away = researchTeam(pathOf(item, 'teams', 'away'))
+  if (!home || !away) return null
+  const h2hRaw = pathOf(item, 'h2h')
+  const h2h = (Array.isArray(h2hRaw) ? h2hRaw : [])
+    .map((game) => {
+      const homeGoals = numberOf(pathOf(game, 'goals', 'home'))
+      const awayGoals = numberOf(pathOf(game, 'goals', 'away'))
+      const homeName = text(pathOf(game, 'teams', 'home', 'name'))
+      const awayName = text(pathOf(game, 'teams', 'away', 'name'))
+      const date = text(pathOf(game, 'fixture', 'date')) ?? ''
+      if (homeGoals === null || awayGoals === null || !homeName || !awayName) return null
+      return { date, home: homeName, away: awayName, homeGoals, awayGoals }
+    })
+    .filter((game): game is ResearchPayload['h2h'][number] => game !== null)
+    .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
+    .slice(0, 5)
+  const percentHome = numberOf(pathOf(item, 'predictions', 'percent', 'home'))
+  const percentDraw = numberOf(pathOf(item, 'predictions', 'percent', 'draw'))
+  const percentAway = numberOf(pathOf(item, 'predictions', 'percent', 'away'))
+  const percent =
+    percentHome !== null && percentDraw !== null && percentAway !== null && percentHome + percentDraw + percentAway > 0
+      ? { home: percentHome / 100, draw: percentDraw / 100, away: percentAway / 100 }
+      : null
+  return { fixture, home, away, h2h, percent }
+}

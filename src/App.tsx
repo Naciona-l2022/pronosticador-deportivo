@@ -49,6 +49,7 @@ import {
 } from './utils/parleyDay'
 import { bogotaDateKey } from './utils/week'
 import { loadMatchDetail, type MatchRef } from './services/matchDetailService'
+import { loadResearch } from './services/researchService'
 import { buildAutoTicket, matchKeyOf } from './utils/autoParley'
 
 const STAKE_STORAGE_KEY = 'pronosticador-pro:stake'
@@ -374,12 +375,17 @@ function App({ headerActions, uid = null }: AppProps) {
     if (pickedInScope.length < 2 || buildingPicked) return
     setBuildingPicked(true)
     try {
-      const ticket = await buildAutoTicket(pickedInScope, availableSelections, loadMatchDetail)
+      const ticket = await buildAutoTicket(pickedInScope, availableSelections, loadMatchDetail, 4500, (ref, detail) =>
+        loadResearch(ref, { detail, selections: availableSelections }),
+      )
       if (ticket.legs.length === 0) return
       const estimated = ticket.legs.length - ticket.realCount
       const details = [
         ticket.realCount > 0 ? `${ticket.realCount} con cuota real` : null,
         estimated > 0 ? `${estimated} con cuota estimada · editable` : null,
+        ticket.researchedCount > 0
+          ? `${ticket.researchedCount} con investigación previa (forma, goles, tabla y H2H)`
+          : null,
       ].filter(Boolean)
       const skippedNote = ticket.skipped > 0 ? ` (${ticket.skipped} sin datos suficientes)` : ''
       const message = `Parley armado con ${ticket.legs.length} partido${ticket.legs.length === 1 ? '' : 's'}: ${details.join(', ')}${skippedNote}. Cambia el mercado de cada pata o edita la cuota antes de guardar.`

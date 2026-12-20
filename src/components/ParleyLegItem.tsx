@@ -8,6 +8,7 @@ import { alignScore, evaluateLeg } from '../utils/parleySettlement'
 import { impliedProbability } from '../utils/parleyCalculator'
 import { CalendarIcon, ChevronDownIcon, SportIcon } from './icons'
 import { LegCrest } from './TeamCrest'
+import { ResearchLine, ResearchPanel } from './ResearchSummary'
 
 interface ParleyLegItemProps {
   leg: ParleyLeg
@@ -260,6 +261,8 @@ export function ParleyLegItem({ leg, index, matchState = null, onOddsChange }: P
 
           <p className="mt-1 text-[11.5px] leading-snug text-slate-300">{leg.selection}</p>
 
+          {research?.real ? <ResearchLine research={research} className="mt-1.5" /> : null}
+
           {leg.note ? (
             <p className="mt-1.5 hidden border-l border-line pl-2 text-[11.5px] leading-snug text-slate-400 italic sm:block">
               {leg.note}
@@ -318,8 +321,10 @@ export function ParleyLegItem({ leg, index, matchState = null, onOddsChange }: P
                 </div>
               ) : null}
 
-              {/* Análisis estadístico: solo existe en los datos de respaldo. */}
-              {research ? (
+              {/* Investigación previa con datos reales (ESPN / API-Sports). */}
+              {research?.real ? (
+                <ResearchPanel research={research} />
+              ) : /* Análisis estadístico de demostración: solo en los datos de respaldo. */ research ? (
                 <div className="space-y-2 rounded-lg border border-line/70 bg-white/[0.025] p-2.5">
                   <p className="text-[10.5px] font-semibold tracking-[0.1em] text-slate-400 uppercase">
                     Análisis estadístico de respaldo

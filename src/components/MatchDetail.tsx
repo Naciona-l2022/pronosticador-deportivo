@@ -27,6 +27,10 @@ import { MARKET_LABELS, SPORTS_META } from '../utils/parley'
 import { formatLongDay, formatLocalTime, bogotaDateKey, formatRelativeKickoff } from '../utils/week'
 import { CheckIcon, ChevronDownIcon, PlusIcon, SportIcon, XIcon } from './icons'
 import { CompetitionBadge, TeamCrest } from './TeamCrest'
+import { ResearchPanel } from './ResearchSummary'
+import { loadResearch } from '../services/researchService'
+import { withResearch } from '../utils/autoParley'
+import { pickBestOption, type MatchResearch } from '../utils/matchResearch'
 
 type DetailTab = 'resumen' | 'predicciones' | 'cuotas' | 'alineaciones'
 
@@ -639,14 +643,45 @@ export function MatchDetail({ match, selections, ticketIds, onPick, onClose, not
     }
   }, [onClose])
 
+  // Investigación previa (forma, goles, tabla, H2H) en cuanto llega la ficha de ESPN.
+  const [researchState, setResearchState] = useState<{ key: string; research: MatchResearch | null }>({ key: '', research: null })
+  const research = researchState.key === match.key ? researchState.research : null
+  const researchLoading = !loading && researchState.key !== match.key && match.sport !== 'tenis'
+  useEffect(() => {
+    if (loading || match.sport === 'tenis') return
+    let active = true
+    void loadResearch(match, { detail, selections }).then((result) => {
+      if (active) setResearchState({ key: match.key, research: result })
+    })
+    return () => {
+      active = false
+    }
+  }, [match, detail, loading, selections])
+
   const realLegs = useMemo(() => legsForRef(match, selections), [match, selections])
-  const input = useMemo(() => marketInputFor(match, detail, realLegs), [match, detail, realLegs])
+  const input = useMemo(() => marketInputFor(match, detail, realLegs, research), [match, detail, realLegs, research])
   const inputKey = JSON.stringify(input)
   // El ajuste del modelo solo se recalcula si cambian los datos de mercado.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const prediction = useMemo(() => buildPrediction(input, match.home, match.away), [inputKey, match.home, match.away])
   const quotes = useMemo(() => realQuotesFor(match, detail, realLegs), [match, detail, realLegs])
-  const resolve = (option: MarketOption) => resolveOption(match, option, quotes)
+  // Cada selección de la ficha lleva su investigación (se guarda con el parley).
+  const resolve = (option: MarketOption): ResolvedOption => {
+    const resolved = resolveOption(match, option, quotes)
+    return { ...resolved, leg: withResearch(resolved.leg, option.probability, research) }
+  }
+  // Pick con más respaldo (Gana, Doble oportunidad, Ambos Marcan, Más/Menos 1.5 y 2.5).
+  const bestPick = useMemo(() => {
+    if (!research) return null
+    const cards = prediction.groups.flatMap((group) => group.cards)
+    const options = ['ganador', 'doble', 'ambos', 'goles-1.5', 'goles-2.5']
+      .flatMap((id) => cards.find((card) => card.id === id)?.options ?? [])
+      .map((option) => {
+        const resolved = resolveOption(match, option, quotes)
+        return { leg: withResearch(resolved.leg, option.probability, research), probability: option.probability }
+      })
+    return pickBestOption(options, research)?.leg ?? null
+  }, [research, prediction, match, quotes])
   const ticketCount = ticketIds.size
 
   // Las opciones más probables (sin marcador exacto ni descanso/final).
@@ -964,6 +999,37 @@ export function MatchDetail({ match, selections, ticketIds, onPick, onClose, not
                   modelo, editables en el ticket.
                 </p>
               </div>
+              {bestPick?.investigacion?.real ? (
+                <section aria-label="Pick con más respaldo" className="mt-3 rounded-xl border border-acid/20 bg-acid/[0.03] p-3">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold tracking-[0.08em] text-acid uppercase">Pick con más respaldo</p>
+                      <p className="truncate text-[12.5px] font-semibold text-white">
+                        {bestPick.investigacion.pick} ·{' '}
+                        <span className="font-mono">{formatOdds(bestPick.odds)}</span>{' '}
+                        <span className={`text-[10.5px] font-medium ${bestPick.esDatoReal ? 'text-emerald-300' : 'text-amber-200'}`}>
+                          {bestPick.esDatoReal ? 'cuota real' : 'cuota estimada · editable'}
+                        </span>
+                      </p>
+                    </div>
+                    <AddButton
+                      selected={ticketIds.has(bestPick.id)}
+                      disabled={!canBet}
+                      onClick={() => onPick(bestPick)}
+                      label={`${bestPick.investigacion.pick ?? bestPick.selection} (pick con más respaldo)`}
+                    />
+                  </div>
+                  <ResearchPanel research={bestPick.investigacion} />
+                </section>
+              ) : researchLoading ? (
+                <p className="mt-3 text-[10.5px] text-slate-500" aria-live="polite">
+                  Investigando forma, goles, tabla y H2H…
+                </p>
+              ) : !loading && match.sport !== 'tenis' && !research ? (
+                <p className="mt-3 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5 text-[10.5px] leading-snug text-slate-500">
+                  Sin estadísticas suficientes de este partido en ESPN / API-Sports para la investigación previa.
+                </p>
+              ) : null}
               {prediction.groups.map((group) => (
                 <GroupSection key={group.id} group={group} resolve={resolve} ticketIds={ticketIds} canBet={canBet} onPick={onPick} />
               ))}

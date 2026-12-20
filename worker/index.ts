@@ -21,6 +21,7 @@
 
 import {
   accountStatus,
+  apiSportsGet,
   ApiSportsError,
   BOARD_TTL,
   bogotaDate,
@@ -30,7 +31,10 @@ import {
   diagnosticFootballEvents,
   diagnosticGet,
   nextBogotaMidnight,
+  normalizePrediction,
   perMinuteLimit,
+  RESEARCH_RESERVE,
+  RESEARCH_TTL,
   type DiagnosticStep,
   type ApiSportsCode,
   type ApiSportsEnv,
@@ -732,6 +736,102 @@ async function handleApiSportsBoard(request: Request, url: URL, env: Env, ctx: E
   return fallback(code, entry.status, message)
 }
 
+/**
+ * GET /api/odds/apisports/research?fixture=ID
+ * Investigación previa de un partido de fútbol (forma, promedios, H2H y % 1X2)
+ * con /predictions de API-Football: UNA consulta por partido, guardada 24 h
+ * (más una copia de respaldo de 3 días). Solo gasta cupo si quedan más de
+ * RESEARCH_RESERVE consultas del día (los tableros de cuotas van primero).
+ */
+async function handleApiSportsResearch(request: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const fixture = url.searchParams.get('fixture') ?? ''
+  if (!/^\d{1,10}$/.test(fixture)) return errorResponse(400, 'PARAM_NOT_ALLOWED', 'Partido no válido.')
+  const key = `apisports/research?fixture=${fixture}`
+  const staleKeyName = `stale|${key}`
+  const reply = (entry: CachedBody, cache: string) =>
+    new Response(entry.body, {
+      status: 200,
+      headers: {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-ganaplay-provider': 'API-Sports',
+        'x-ganaplay-cache': cache,
+        'x-ganaplay-cache-age': String(Math.round((Date.now() - entry.savedAt) / 1000)),
+      },
+    })
+  const cached = await readCache(env, key)
+  if (cached && cached.status === 200) return reply(cached, 'HIT')
+
+  const fallback = async (code: string, status: number, message: string) => {
+    const copy = await readCache(env, staleKeyName)
+    if (copy) {
+      const response = staleResponse(copy, code)
+      response.headers.set('x-ganaplay-provider', 'API-Sports')
+      return response
+    }
+    return errorResponse(status, code, message)
+  }
+  // Error reciente (429, sin datos…): no se vuelve a consultar hasta que caduque.
+  if (cached) return fallback(upstreamErrorCode(cached.body) ?? 'APISPORTS_UNAVAILABLE', cached.status, 'Investigación de API-Sports no disponible por ahora.')
+  if (request.headers.get('x-ganaplay-mode') === 'cache-only') {
+    return fallback('NO_CACHED_DATA', 404, 'No hay investigación guardada para este partido.')
+  }
+  if (!env.APISPORTS_KEY?.trim()) return fallback('APISPORTS_MISSING_KEY', 503, 'Falta el secreto APISPORTS_KEY en el Worker.')
+  const block = await readApiSportsBlock(env)
+  if (block) return fallback(block.code, apiSportsStatus(block.code), block.message)
+  // Cupo reservado para los tableros de cuotas: la investigación espera.
+  if ((await usedToday(env, bogotaDate(Date.now()))) >= dailyLimit(env) - RESEARCH_RESERVE) {
+    return fallback('RESEARCH_BUDGET', 409, 'Cupo de API-Sports reservado para las cuotas: la investigación usa ESPN.')
+  }
+
+  let pending = inFlight.get(key)
+  if (!pending) {
+    const build = async (): Promise<CachedBody> => {
+      const now = Date.now()
+      try {
+        const items = await apiSportsGet(env, 'futbol', 'predictions', { fixture }, dailyBudget(env, ctx))
+        const payload = normalizePrediction(fixture, items[0])
+        if (!payload) {
+          return { status: 404, body: JSON.stringify({ error_code: 'NO_RESEARCH', message: 'API-Sports no tiene estadísticas de este partido.' }), remaining: null, used: null, savedAt: now, expiresAt: now + RESEARCH_TTL * 1000 }
+        }
+        const entry: CachedBody = { status: 200, body: JSON.stringify(payload), remaining: null, used: null, savedAt: now, expiresAt: now + RESEARCH_TTL * 1000 }
+        writeCache(env, ctx, key, entry)
+        writeCache(env, ctx, staleKeyName, { ...entry, expiresAt: now + 3 * 24 * 60 * 60 * 1000 })
+        return entry
+      } catch (error) {
+        const code: ApiSportsCode = error instanceof ApiSportsError ? error.code : 'APISPORTS_UNAVAILABLE'
+        const message = error instanceof ApiSportsError ? error.message : 'Error al consultar API-Sports.'
+        if (code === 'APISPORTS_LIMIT' || code === 'APISPORTS_INVALID_KEY' || code === 'APISPORTS_RATE_LIMITED') {
+          await setApiSportsBlock(env, ctx, code, message)
+        }
+        return {
+          status: apiSportsStatus(code),
+          body: JSON.stringify({ error_code: code, message, provider: 'API-Sports' }),
+          remaining: null,
+          used: null,
+          savedAt: now,
+          expiresAt: now + (code === 'APISPORTS_PLAN' ? RESEARCH_TTL : ERROR_TTL) * 1000,
+        }
+      }
+    }
+    pending = build().finally(() => inFlight.delete(key))
+    inFlight.set(key, pending)
+  }
+  const entry = await pending
+  if (entry.status === 200) return reply(entry, 'MISS')
+  // El error se recuerda en memoria (sin volver a consultar enseguida).
+  memory.set(key, entry)
+  const code = upstreamErrorCode(entry.body) ?? 'APISPORTS_UNAVAILABLE'
+  const message = (() => {
+    try {
+      return String((JSON.parse(entry.body) as { message?: unknown }).message ?? code)
+    } catch {
+      return code
+    }
+  })()
+  return fallback(code, entry.status, message)
+}
+
 /** Último resultado de un tablero por deporte (sin secretos), para /status. */
 interface BoardOutcome {
   fecha: string
@@ -948,6 +1048,7 @@ async function handleOdds(request: Request, env: Env, ctx: ExecutionContext): Pr
 
   if (path === 'apisports/board') return handleApiSportsBoard(request, url, env, ctx)
   if (path === 'apisports/diagnose') return handleApiSportsDiagnose(url, env, ctx)
+  if (path === 'apisports/research') return handleApiSportsResearch(request, url, env, ctx)
 
   const route = ROUTES.find((item) => item.pattern.test(path))
   if (!route) return errorResponse(404, 'ROUTE_NOT_ALLOWED', 'Ruta no permitida.')

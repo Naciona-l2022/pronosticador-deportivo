@@ -312,12 +312,8 @@ function isValidOdds(value: number): boolean {
 
 function cloneResearch(research: LegResearch | null): LegResearch | null {
   if (!research) return null
-  return {
-    racha: [...research.racha],
-    promedioClave: { ...research.promedioClave },
-    contexto: research.contexto,
-    conclusion: research.conclusion,
-  }
+  // Copia profunda (incluye los campos de la investigación real).
+  return JSON.parse(JSON.stringify(research)) as LegResearch
 }
 
 function joinLabels(labels: string[]): string {

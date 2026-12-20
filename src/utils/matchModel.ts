@@ -30,9 +30,16 @@ export interface MarketInput {
   favorite?: { side: 'home' | 'away'; odds: number } | null
   /** Solo una cuota del total (un lado). */
   totalSide?: { line: number; side: 'over' | 'under'; odds: number } | null
+  /**
+   * Goles esperados (local, visitante) de la ficha de investigación: forma,
+   * goles a favor / en contra, tabla y H2H. Se usan si no hay cuotas.
+   */
+  researchGoals?: { home: number; away: number } | null
+  /** Probabilidad de victoria local de la investigación (NBA) si no hay cuotas. */
+  researchHomeWin?: number | null
 }
 
-export type ModelSource = 'mercado' | 'parcial' | 'base'
+export type ModelSource = 'mercado' | 'parcial' | 'estadistica' | 'base'
 
 export type OptionTag = 'segura' | 'segunda' | 'arriesgada'
 
@@ -257,10 +264,15 @@ export function fitFootball(input: MarketInput): FootballFit {
     if (source === 'base') source = 'parcial'
   }
 
-  if (targets.length === 0) return { ...BASE_GOALS, source: 'base' }
+  const research = input.researchGoals
+  if (targets.length === 0) {
+    return research ? { home: research.home, away: research.away, source: 'estadistica' } : { ...BASE_GOALS, source: 'base' }
+  }
 
-  // Sin dato del total, un ancla suave en 2.6 goles evita soluciones extremas.
+  // Sin dato del total, un ancla suave (2.6 goles, o el total de la
+  // investigación si existe) evita soluciones extremas.
   const hasTotal = Boolean(input.total || input.totalSide)
+  const anchor = research ? research.home + research.away : 2.6
   let best = { home: BASE_GOALS.home, away: BASE_GOALS.away, error: Number.POSITIVE_INFINITY }
   for (let total = 1.2; total <= 4.6; total += 0.05) {
     for (let share = 0.12; share <= 0.88; share += 0.01) {
@@ -268,7 +280,7 @@ export function fitFootball(input: MarketInput): FootballFit {
       const away = total - home
       const matrix = scoreMatrix(home, away)
       let error = targets.reduce((sum, target) => sum + target.weight * target.error(matrix, total), 0)
-      if (!hasTotal) error += 0.002 * (total - 2.6) ** 2
+      if (!hasTotal) error += 0.002 * (total - anchor) ** 2
       if (error < best.error) best = { home, away, error }
     }
   }
@@ -445,6 +457,9 @@ function twoWayHome(input: MarketInput, base: number): { home: number; source: M
     const fav = Math.min(0.97, 1 / (input.favorite.odds * SINGLE_PRICE_MARGIN))
     return { home: input.favorite.side === 'home' ? fav : 1 - fav, source: 'parcial' }
   }
+  if (typeof input.researchHomeWin === 'number' && input.researchHomeWin > 0 && input.researchHomeWin < 1) {
+    return { home: input.researchHomeWin, source: 'estadistica' }
+  }
   return { home: base, source: 'base' }
 }
 
@@ -544,5 +559,7 @@ export function buildPrediction(input: MarketInput, home: string, away: string):
 export const MODEL_SOURCE_TEXT: Record<ModelSource, string> = {
   mercado: 'Probabilidades ajustadas a las cuotas reales del mercado (sin margen de la casa).',
   parcial: 'Probabilidades ajustadas a las cuotas reales disponibles (mercado incompleto): tómalas como referencia.',
+  estadistica:
+    'Sin cuotas de este partido: probabilidades estimadas con la investigación previa (forma de los últimos 5, goles a favor y en contra, tabla y H2H). Ajusta las cuotas con las de tu casa.',
   base: 'Sin cuotas de este partido: modelo base con promedios de referencia. No es un pronóstico del partido; ajusta las cuotas con las de tu casa.',
 }

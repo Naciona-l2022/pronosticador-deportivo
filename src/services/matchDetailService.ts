@@ -49,6 +49,18 @@ export interface FormGame {
   score: string
   home: boolean
   date: string
+  /** Goles / puntos del equipo y del rival en ese partido (null si ESPN no los da). */
+  goalsFor: number | null
+  goalsAgainst: number | null
+}
+
+/** Enfrentamiento directo previo (nombres tal como los da ESPN). */
+export interface HeadToHeadGame {
+  date: string
+  home: string
+  away: string
+  homeScore: number
+  awayScore: number
 }
 
 export interface StandingRow {
@@ -56,6 +68,15 @@ export interface StandingRow {
   played: number | null
   points: number | null
   record: string | null
+  /** Diferencia de goles / puntos de la temporada. */
+  goalDiff?: number | null
+  wins?: number | null
+  ties?: number | null
+  losses?: number | null
+  /** % de victorias (NBA), 0–1. */
+  winPercent?: number | null
+  /** Racha (NBA): positiva = victorias seguidas, negativa = derrotas. */
+  streak?: number | null
 }
 
 export interface LineupPlayer {
@@ -104,6 +125,9 @@ export interface MatchDetail {
   lineups: TeamSide<Lineup | null>
   injuries: TeamSide<Injury[]>
   odds: EspnOdds | null
+  /** Enfrentamientos directos (últimos H2H o serie de la temporada en la NBA). */
+  h2h: HeadToHeadGame[]
+  h2hTitle: string | null
   /** Marcador / estado actual según ESPN. */
   live: { status: MatchStatus; homeScore: number | null; awayScore: number | null; detail: string | null } | null
 }
@@ -264,6 +288,29 @@ function liveState(summary: unknown): MatchDetail['live'] {
   }
 }
 
+/**
+ * Goles del equipo y del rival en un partido de `lastFiveGames`. Con el id
+ * del equipo se usa el lado local / visitante; si no, el resultado (G / E / P)
+ * decide cuál de los dos marcadores es el del equipo.
+ */
+export function teamGoals(game: unknown, result: FormGame['result'], teamId: string | null): { for: number; against: number } | null {
+  let home = num(game, 'homeTeamScore')
+  let away = num(game, 'awayTeamScore')
+  if (home === null || away === null) {
+    const parts = /^(\d+)\s*-\s*(\d+)$/.exec(str(game, 'score') ?? '')
+    if (!parts) return null
+    home = Number(parts[1])
+    away = Number(parts[2])
+  }
+  if (teamId && str(game, 'homeTeamId') === teamId) return { for: home, against: away }
+  if (teamId && str(game, 'awayTeamId') === teamId) return { for: away, against: home }
+  const high = Math.max(home, away)
+  const low = Math.min(home, away)
+  if (result === 'G') return { for: high, against: low }
+  if (result === 'P') return { for: low, against: high }
+  return { for: home, against: away }
+}
+
 function parseForm(summary: unknown, teamId: string | null, teamName: string): FormGame[] {
   const entry = arr(summary, 'lastFiveGames')
     .filter(isRecord)
@@ -277,12 +324,15 @@ function parseForm(summary: unknown, teamId: string | null, teamName: string): F
       const raw = str(game, 'gameResult')
       const result = raw === 'W' ? 'G' : raw === 'L' ? 'P' : raw === 'D' || raw === 'T' ? 'E' : null
       if (!result) return null
+      const goals = teamGoals(game, result, teamId)
       return {
         result,
         opponent: str(rec(game, 'opponent'), 'displayName') ?? '',
         score: str(game, 'score') ?? '',
         home: str(game, 'atVs') !== '@',
         date: str(game, 'gameDate') ?? '',
+        goalsFor: goals?.for ?? null,
+        goalsAgainst: goals?.against ?? null,
       }
     })
     .filter((game): game is FormGame => game !== null)
@@ -301,10 +351,42 @@ function parseStandings(summary: unknown, teamName: string): StandingRow | null 
         played: value('gamesPlayed'),
         points: value('points'),
         record: str(stats.get('overall'), 'displayValue') ?? (value('wins') !== null && value('losses') !== null ? `${value('wins')}-${value('losses')}` : null),
+        goalDiff: value('pointDifferential'),
+        wins: value('wins'),
+        ties: value('ties'),
+        losses: value('losses'),
+        winPercent: value('winPercent'),
+        streak: value('streak'),
       }
     }
   }
   return null
+}
+
+/** Enfrentamientos directos terminados de `seasonseries` (H2H o serie NBA). */
+export function parseHeadToHead(summary: unknown): { games: HeadToHeadGame[]; title: string | null } {
+  const series = arr(summary, 'seasonseries').filter(isRecord)
+  const entry = series.find((item) => str(item, 'type') === 'head-to-head') ?? series[0]
+  if (!entry) return { games: [], title: null }
+  const games = arr(entry, 'events')
+    .filter(isRecord)
+    .map((event): HeadToHeadGame | null => {
+      const status = rec(event, 'statusType')
+      if (status && status.completed !== true && str(status, 'state') !== 'post') return null
+      const sides = arr(event, 'competitors').filter(isRecord)
+      const home = sides.find((side) => str(side, 'homeAway') === 'home')
+      const away = sides.find((side) => str(side, 'homeAway') === 'away')
+      const homeScore = num(home, 'score')
+      const awayScore = num(away, 'score')
+      const homeName = str(rec(home, 'team'), 'displayName')
+      const awayName = str(rec(away, 'team'), 'displayName')
+      if (homeScore === null || awayScore === null || !homeName || !awayName) return null
+      return { date: str(event, 'date') ?? '', home: homeName, away: awayName, homeScore, awayScore }
+    })
+    .filter((game): game is HeadToHeadGame => game !== null)
+    .sort((a, b) => Date.parse(b.date) - Date.parse(a.date))
+    .slice(0, 5)
+  return { games, title: str(entry, 'seriesLabel') ?? str(entry, 'title') }
 }
 
 function standingsTitle(summary: unknown): string | null {
@@ -424,6 +506,7 @@ export function parseSummary(summary: unknown, ref: MatchRef, espnId: string): M
         }
       : odds
   const live = liveState(summary)
+  const h2h = parseHeadToHead(summary)
   const homeName = home?.name || ref.home
   const awayName = away?.name || ref.away
   return {
@@ -437,6 +520,8 @@ export function parseSummary(summary: unknown, ref: MatchRef, espnId: string): M
     lineups: { home: parseLineup(summary, home?.id ?? null, homeName), away: parseLineup(summary, away?.id ?? null, awayName) },
     injuries: { home: parseInjuries(summary, home?.id ?? null, homeName), away: parseInjuries(summary, away?.id ?? null, awayName) },
     odds: orientedOdds,
+    h2h: h2h.games,
+    h2hTitle: h2h.title,
     live:
       live && swapped
         ? { ...live, homeScore: live.awayScore, awayScore: live.homeScore }
@@ -456,6 +541,8 @@ function emptyDetail(state: MatchDetail['state'], message: string): MatchDetail 
     lineups: { home: null, away: null },
     injuries: { home: [], away: [] },
     odds: null,
+    h2h: [],
+    h2hTitle: null,
     live: null,
   }
 }

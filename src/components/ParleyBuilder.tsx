@@ -18,11 +18,19 @@ import { refFromLeg, type MatchRef } from '../services/matchDetailService'
 import { MatchPickBar, MatchPickToggle } from './MatchPickBar'
 import { matchKeyOf } from '../utils/autoParley'
 import { MARKET_LABELS } from '../utils/parley'
+import { useMatchResearch, type MatchResearchEntry } from '../hooks/useMatchResearch'
+import { researchPick, scoredOptionsFor, type ScoredLeg } from '../utils/autoParley'
+import { legResearchFor, type MatchResearch } from '../utils/matchResearch'
+import { AGENDA_ESTIMATED_ODDS } from '../utils/agendaLegs'
+import { normalizeText } from '../utils/format'
+import { ResearchLine } from './ResearchSummary'
+import type { LegResearch } from '../types'
 import {
   ChartIcon,
   CheckIcon,
   ChevronDownIcon,
   PlusIcon,
+  SparklesIcon,
   SportIcon,
   XIcon,
 } from './icons'
@@ -123,6 +131,35 @@ function inDayWindow(selection: ParleyLeg, window: DayWindow, now = Date.now()):
   const today = bogotaDateKey(now)
   const day = selection.inicio ? bogotaDateKey(Date.parse(selection.inicio)) : null
   return day === (window === 'hoy' ? today : addDays(today, 1))
+}
+
+/** Pata del ticket como ParleyLeg (para la ficha y la investigación). */
+function asParleyLeg(leg: BuilderLeg): ParleyLeg {
+  const { oddsInput, ...rest } = leg
+  return { ...rest, odds: isValidOddsInput(oddsInput) ? parseOdds(oddsInput) : 0 }
+}
+
+/** Mismo mercado, línea y selección (ids distintos según el origen). */
+function sameOption(a: Pick<ParleyLeg, 'market' | 'line' | 'selection'>, b: Pick<ParleyLeg, 'market' | 'line' | 'selection'>): boolean {
+  return a.market === b.market && a.line === b.line && normalizeText(a.selection) === normalizeText(b.selection)
+}
+
+/** Cuota genérica de la agenda (2.20 / 3.20…) que el usuario aún no tocó. */
+function isAgendaPlaceholder(leg: BuilderLeg): boolean {
+  if (!leg.cuotaEstimada || !leg.id.startsWith('centro-')) return false
+  const sideKey = leg.id.endsWith('-away') ? 'away' : leg.id.endsWith('-home') ? 'home' : null
+  return sideKey !== null && leg.oddsInput === AGENDA_ESTIMATED_ODDS[leg.sport][sideKey].toFixed(2)
+}
+
+interface LegResearchView {
+  loading: boolean
+  /** Terminó sin datos suficientes. */
+  empty: boolean
+  research: LegResearch | null
+  /** Mercados del partido (con la investigación) para el selector. */
+  options: ParleyLeg[]
+  /** Pick con más respaldo, si es distinto de la pata actual. */
+  suggestion: ParleyLeg | null
 }
 
 /** Texto corto de una opción de mercado para el selector del ticket. */
@@ -325,6 +362,79 @@ export function ParleyBuilder({
   )
   const selectedIds = useMemo(() => new Set(legs.map((leg) => leg.id)), [legs])
 
+  // Investigación previa de cada partido del ticket (ESPN / API-Sports, con caché).
+  const ticketRefs = useMemo(
+    () =>
+      legs
+        .map((leg) => refFromLeg(asParleyLeg(leg)))
+        .filter((ref): ref is MatchRef => ref !== null && ref.sport !== 'tenis'),
+    [legs],
+  )
+  const applyResearch = useCallback(
+    (key: string, entry: MatchResearchEntry) => {
+      if (!entry.research && !entry.detail?.odds) return
+      // La cuota genérica de la agenda (2.20 / 3.20…) pasa a la real de
+      // DraftKings (ESPN) si existe para esa selección o, si no, a la estimada
+      // con la investigación ("Cuota estimada · editable"). La que escribió el
+      // usuario no se toca.
+      setLegs((current) =>
+        current.map((leg) => {
+          if (!isAgendaPlaceholder(leg)) return leg
+          const ref = refFromLeg(asParleyLeg(leg))
+          if (!ref || matchKeyOf(ref) !== key) return leg
+          const own = scoredOptionsFor(ref, selections, entry.detail, entry.research).find((item) => sameOption(item.leg, leg))
+          if (!own || !(own.leg.odds > 1)) return leg
+          // Misma id: su tarjeta sigue marcada como agregada (no se duplica).
+          if (own.leg.esDatoReal) return { ...toBuilderLeg(own.leg), id: leg.id }
+          return { ...leg, oddsInput: own.leg.odds.toFixed(2), investigacion: own.leg.investigacion ?? leg.investigacion, note: own.leg.note }
+        }),
+      )
+    },
+    [selections],
+  )
+  const researchResults = useMatchResearch(ticketRefs, selections, applyResearch)
+  const scoredByMatch = useMemo(() => {
+    const map = new Map<string, { research: MatchResearch | null; scored: ScoredLeg[] }>()
+    for (const ref of ticketRefs) {
+      const key = matchKeyOf(ref)
+      const entry = researchResults[key]
+      if (!entry || map.has(key) || (!entry.research && !entry.detail?.odds)) continue
+      map.set(key, { research: entry.research, scored: scoredOptionsFor(ref, selections, entry.detail, entry.research) })
+    }
+    return map
+  }, [ticketRefs, researchResults, selections])
+  const researchView = useMemo(() => {
+    const view: Record<string, LegResearchView> = {}
+    for (const leg of legs) {
+      if (leg.sport === 'tenis') continue
+      const ref = refFromLeg(asParleyLeg(leg))
+      if (!ref) continue
+      const key = matchKeyOf(ref)
+      const own = leg.investigacion?.real ? leg.investigacion : null
+      if (!(key in researchResults)) {
+        view[leg.id] = { loading: !own, empty: false, research: own, options: [], suggestion: null }
+        continue
+      }
+      const entry = scoredByMatch.get(key)
+      const research = entry?.research ?? null
+      if (!entry || !research) {
+        // Sin investigación: igual se ofrecen los mercados con cuota real de ESPN.
+        view[leg.id] = { loading: false, empty: !own, research: own, options: entry?.scored.map((item) => item.leg) ?? [], suggestion: null }
+        continue
+      }
+      const match = entry.scored.find((item) => sameOption(item.leg, leg))
+      const pick = leg.esDatoReal ? null : researchPick(entry.scored, research)
+      view[leg.id] = {
+        loading: false,
+        empty: false,
+        research: own ?? legResearchFor(leg, match?.probability ?? null, research),
+        options: entry.scored.map((item) => item.leg),
+        suggestion: pick && !sameOption(pick, leg) && !selectedIds.has(pick.id) ? pick : null,
+      }
+    }
+    return view
+  }, [legs, researchResults, scoredByMatch, selectedIds])
+
   const calculation = useMemo(
     () => calculateParley(legs.map((leg) => ({ odds: parseOdds(leg.oddsInput) }))),
     [legs],
@@ -416,6 +526,8 @@ export function ParleyBuilder({
       ...leg,
       id: `${leg.id}-${stamp}-${index}`,
       odds: parseOdds(oddsInput),
+      // La ficha de investigación viaja con el parley (Firestore).
+      investigacion: researchView[leg.id]?.research ?? leg.investigacion,
     }))
 
     const sports = SPORT_ORDER.filter((sport) =>
@@ -878,24 +990,56 @@ export function ParleyBuilder({
                         <p className="text-[10.5px] leading-snug break-words text-slate-400">
                           {leg.event} · {leg.market} {leg.line}
                         </p>
-                        {alternatives[leg.id] && alternatives[leg.id].length > 1 ? (
-                          <label className="mt-1 block">
-                            <span className="sr-only">Mercado de la pata {index + 1}</span>
-                            <select
-                              value={leg.id}
-                              onChange={(event) => {
-                                const next = alternatives[leg.id].find((option) => option.id === event.target.value)
-                                if (next) swapLeg(leg.id, next)
-                              }}
-                              className="h-7 w-full max-w-full rounded-md border border-line bg-base/70 px-1.5 text-[11px] text-slate-100 outline-none focus:border-acid/50 focus:ring-2 focus:ring-acid/20"
-                            >
-                              {alternatives[leg.id].map((option) => (
-                                <option key={option.id} value={option.id} disabled={option.id !== leg.id && selectedIds.has(option.id)}>
-                                  {choiceLabel(option)}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
+                        {(() => {
+                          const list = alternatives[leg.id] ?? researchView[leg.id]?.options ?? []
+                          if (list.length < 2) return null
+                          // La pata actual siempre aparece (aunque venga de otra fuente).
+                          const current = list.some((option) => option.id === leg.id) ? list : [asParleyLeg(leg), ...list]
+                          return (
+                            <label className="mt-1 block">
+                              <span className="sr-only">Mercado de la pata {index + 1}</span>
+                              <select
+                                value={leg.id}
+                                onChange={(event) => {
+                                  const next = current.find((option) => option.id === event.target.value)
+                                  if (next) swapLeg(leg.id, next)
+                                }}
+                                className="h-7 w-full max-w-full rounded-md border border-line bg-base/70 px-1.5 text-[11px] text-slate-100 outline-none focus:border-acid/50 focus:ring-2 focus:ring-acid/20"
+                              >
+                                {current.map((option) => (
+                                  <option key={option.id} value={option.id} disabled={option.id !== leg.id && selectedIds.has(option.id)}>
+                                    {choiceLabel(option)}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          )
+                        })()}
+                        <ResearchLine
+                          className="mt-1"
+                          research={researchView[leg.id]?.research}
+                          loading={researchView[leg.id]?.loading}
+                          empty={researchView[leg.id]?.empty}
+                        />
+                        {researchView[leg.id]?.suggestion ? (
+                          (() => {
+                            const suggestion = researchView[leg.id]?.suggestion as ParleyLeg
+                            const probability = suggestion.investigacion?.probabilidad
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => swapLeg(leg.id, suggestion)}
+                                className="mt-1 inline-flex max-w-full items-start gap-1 rounded-md border border-acid/30 bg-acid/10 px-1.5 py-0.5 text-left text-[10.5px] font-semibold text-acid transition hover:bg-acid/15 focus-visible:ring-2 focus-visible:ring-acid/50 focus-visible:outline-none"
+                                title={suggestion.investigacion?.conclusion}
+                              >
+                                <SparklesIcon className="h-3 w-3 shrink-0" />
+                                <span className="min-w-0 break-words">
+                                  Pick con más respaldo: {suggestion.investigacion?.pick ?? choiceLabel(suggestion)}
+                                  {typeof probability === 'number' ? ` (${Math.round(probability * 100)}%)` : ''} · {suggestion.odds.toFixed(2)} est. · Usar
+                                </span>
+                              </button>
+                            )
+                          })()
                         ) : null}
                         {leg.esDatoReal && leg.cuotaEnCache ? (
                           <p className="text-[10px] leading-snug text-sky-300/90" title="Cuota real guardada en caché">

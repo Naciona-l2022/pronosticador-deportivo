@@ -1,3 +1,4 @@
+import { researchExpectedGoals, researchHomeWin, type MatchResearch } from './matchResearch'
 import type { MatchDetail, MatchRef, RealQuote } from '../services/matchDetailService'
 import { espnQuotes } from '../services/matchDetailService'
 import type { ParleyLeg } from '../types'
@@ -39,8 +40,16 @@ function sameLine(a: string, b: string): boolean {
 }
 
 /** Datos de mercado para ajustar el modelo: ESPN primero; si no, la app. */
-export function marketInputFor(ref: MatchRef, detail: MatchDetail | null, realLegs: ParleyLeg[]): MarketInput {
+export function marketInputFor(
+  ref: MatchRef,
+  detail: MatchDetail | null,
+  realLegs: ParleyLeg[],
+  research: MatchResearch | null = null,
+): MarketInput {
   const input: MarketInput = { sport: ref.sport }
+  // Investigación previa: reemplaza el promedio genérico cuando faltan cuotas.
+  input.researchGoals = researchExpectedGoals(research)
+  input.researchHomeWin = researchHomeWin(research)
   const odds = detail?.odds ?? null
   if (odds?.moneyline) input.moneyline = odds.moneyline
   if (odds?.total) input.total = odds.total

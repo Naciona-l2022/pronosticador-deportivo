@@ -47,6 +47,41 @@ export interface LegResearch {
   contexto: string
   /** Lectura corta de por qué la selección tiene valor. */
   conclusion: string
+  /**
+   * Investigación previa con datos REALES (ESPN / API-Sports). Sin este
+   * campo, la ficha es la de demostración de los datos de respaldo.
+   */
+  real?: boolean
+  /** Fuentes consultadas ("ESPN", "ESPN + API-Sports"). */
+  fuente?: string
+  /** Probabilidad estimada de la selección con la investigación (0–1). */
+  probabilidad?: number | null
+  /** Pick en palabras ("Más de 2.5 goles", "Arsenal o empate"). */
+  pick?: string
+  /** Datos de cada equipo. */
+  equipos?: {
+    local: ResearchTeamLine
+    visitante: ResearchTeamLine
+  }
+  /** Resumen de los enfrentamientos directos, si la fuente los entrega. */
+  h2h?: string | null
+  /** Tendencias (Más/Menos, Ambos Marcan…) con su frecuencia. */
+  tendencias?: { etiqueta: string; valor: string }[]
+  /** Cuándo se consultaron los datos (ISO). */
+  actualizado?: string
+}
+
+/** Línea de un equipo en la ficha de investigación. */
+export interface ResearchTeamLine {
+  nombre: string
+  racha: FormResult[]
+  /** Promedio de goles / puntos a favor y en contra (null si no hay dato). */
+  golesFavor: number | null
+  golesContra: number | null
+  /** Puesto en la tabla. */
+  puesto: number | null
+  /** % de victorias de la temporada (0–1), si la fuente lo da. */
+  victorias: number | null
 }
 
 /**
