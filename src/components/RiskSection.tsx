@@ -1,5 +1,5 @@
 import type { LegMatchState } from '../services/matchCenterService'
-import type { Parley, ParleyResultStatus, RiskLevel } from '../types'
+import type { LegManualStatus, Parley, ParleyResultStatus, RiskLevel } from '../types'
 import { RISK_META } from '../utils/parley'
 import { ParleyCard } from './ParleyCard'
 
@@ -9,6 +9,8 @@ interface RiskSectionProps {
   stake: number
   /** Monto registrado de los parleys ya cerrados (id → COP). */
   recordedStakes?: Record<string, number>
+  /** Retorno registrado de los parleys ganados (id → COP). */
+  recordedPayouts?: Record<string, number>
   results: Record<string, ParleyResultStatus>
   /** Detalle de los parleys liquidados automáticamente con resultados finales. */
   autoNotes: Record<string, string>
@@ -18,6 +20,8 @@ interface RiskSectionProps {
   onDelete?: (parley: Parley) => void
   /** Ajusta la cuota de una pata estimada o manual de un parley. */
   onLegOddsChange?: (parley: Parley, legId: string, odds: number) => void
+  /** Marca a mano el estado de una pata sin resultado confirmado. */
+  onLegManualStatus?: (parley: Parley, legId: string, status: LegManualStatus | null) => void
   /** Distingue los ids de encabezado cuando hay varias listas (una por día). */
   idSuffix?: string
   /** Día actual en Colombia (YYYY-MM-DD). */
@@ -29,12 +33,14 @@ export function RiskSection({
   parleys,
   stake,
   recordedStakes,
+  recordedPayouts,
   results,
   autoNotes,
   legStates,
   onResultChange,
   onDelete,
   onLegOddsChange,
+  onLegManualStatus,
   idSuffix,
   todayKey,
 }: RiskSectionProps) {
@@ -74,6 +80,7 @@ export function RiskSection({
             parley={parley}
             stake={recordedStakes?.[parley.id] ?? stake}
             stakeRecorded={recordedStakes?.[parley.id] !== undefined}
+            recordedPayout={recordedPayouts?.[parley.id]}
             resultStatus={results[parley.id] ?? 'pendiente'}
             autoNote={autoNotes[parley.id]}
             legStates={legStates}
@@ -81,6 +88,9 @@ export function RiskSection({
             onDelete={onDelete ? () => onDelete(parley) : undefined}
             onLegOddsChange={
               onLegOddsChange ? (legId, odds) => onLegOddsChange(parley, legId, odds) : undefined
+            }
+            onLegManualStatus={
+              onLegManualStatus ? (legId, status) => onLegManualStatus(parley, legId, status) : undefined
             }
             todayKey={todayKey}
           />

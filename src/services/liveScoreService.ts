@@ -55,6 +55,12 @@ const ESPN_PATHS: Record<string, string> = {
   'espn:col.1': 'soccer/col.1',
   'espn:col.copa': 'soccer/col.copa',
   'espn:arg.copa': 'soccer/arg.copa',
+  'espn:por.taca.portugal': 'soccer/por.taca.portugal',
+  'espn:eng.fa': 'soccer/eng.fa',
+  'espn:sco.1': 'soccer/sco.1',
+  // Marcador general de fútbol de ESPN (todas las ligas que ESPN publica ese
+  // día): respaldo por fecha cuando la pata no trae una liga reconocible.
+  'espn:all': 'soccer/all',
   // Ligas sin clave de The Odds API (modo solo TheSportsDB).
   'tsdb:4328': 'soccer/eng.1',
   'tsdb:4335': 'soccer/esp.1',
@@ -101,9 +107,68 @@ const COMPETITION_KEYS: [RegExp, string][] = [
   [/^copa argentina$/i, 'espn:arg.copa'],
 ]
 
+/**
+ * Competición de API-Sports ("Primeira Liga · Portugal", "Serie A · Brazil")
+ * → clave de liga. El país desambigua nombres repetidos (Serie A de Italia y
+ * de Brasil, Premier League de Inglaterra y de otros países).
+ */
+const COUNTRY_KEYS: [RegExp, RegExp, string][] = [
+  [/^premier league$/, /^england$/, 'soccer_epl'],
+  [/^championship$/, /^england$/, 'soccer_efl_champ'],
+  [/^(fa cup)$/, /^england$/, 'espn:eng.fa'],
+  [/^(league cup|efl cup|carabao cup)$/, /^england$/, 'soccer_england_efl_cup'],
+  [/^la ?liga$/, /^spain$/, 'soccer_spain_la_liga'],
+  [/^copa del rey$/, /^spain$/, 'soccer_spain_copa_del_rey'],
+  [/^serie a$/, /^italy$/, 'soccer_italy_serie_a'],
+  [/^coppa italia$/, /^italy$/, 'soccer_italy_coppa_italia'],
+  [/^bundesliga$/, /^germany$/, 'soccer_germany_bundesliga'],
+  [/^dfb pokal$/, /^germany$/, 'soccer_germany_dfb_pokal'],
+  [/^ligue 1$/, /^france$/, 'soccer_france_ligue_one'],
+  [/^coupe de france$/, /^france$/, 'soccer_france_coupe_de_france'],
+  [/^(primeira liga|liga portugal( betclic)?)$/, /^portugal$/, 'soccer_portugal_primeira_liga'],
+  [/^taca de portugal$/, /^portugal$/, 'espn:por.taca.portugal'],
+  [/^eredivisie$/, /^netherlands$/, 'soccer_netherlands_eredivisie'],
+  [/^premiership$/, /^scotland$/, 'espn:sco.1'],
+  [/^(major league soccer|mls)$/, /^usa$/, 'soccer_usa_mls'],
+  [/^serie a$/, /^brazil$/, 'soccer_brazil_campeonato'],
+  [/^serie b$/, /^brazil$/, 'soccer_brazil_serie_b'],
+  [/^(liga profesional argentina|primera division)$/, /^argentina$/, 'soccer_argentina_primera_division'],
+  [/^copa argentina$/, /^argentina$/, 'espn:arg.copa'],
+  [/^primera division$/, /^chile$/, 'soccer_chile_campeonato'],
+  [/^liga mx$/, /^mexico$/, 'soccer_mexico_ligamx'],
+  [/^(primera a|liga betplay)$/, /^colombia$/, 'espn:col.1'],
+  [/^copa colombia$/, /^colombia$/, 'espn:col.copa'],
+]
+
+function plainName(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[-_]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export function inferLeagueKey(competition: string): string | null {
   const name = competition.trim()
-  return COMPETITION_KEYS.find(([pattern]) => pattern.test(name))?.[1] ?? null
+  const direct = COMPETITION_KEYS.find(([pattern]) => pattern.test(name))?.[1]
+  if (direct) return direct
+  // "Nombre · País" (API-Sports) o "Nombre - País" (The Odds API).
+  const parts = name.split(/\s+[·|]\s+|\s+-\s+/)
+  const league = plainName(parts[0] ?? '')
+  const country = plainName(parts[1] ?? '')
+  if (country) {
+    const byCountry = COUNTRY_KEYS.find(([pattern, place]) => pattern.test(league) && place.test(country))?.[2]
+    if (byCountry) return byCountry
+  }
+  // Con un país que no está en la tabla no se adivina ("Serie A · Ecuador").
+  const plain = country ? null : COMPETITION_KEYS.find(([pattern]) => pattern.test(parts[0] ?? ''))?.[1]
+  if (plain) return plain
+  // Nombres sin país, pero inconfundibles.
+  if (/^(liga portugal( betclic)?|primeira liga)$/.test(league)) return 'soccer_portugal_primeira_liga'
+  if (/^taca de portugal$/.test(league)) return 'espn:por.taca.portugal'
+  return null
 }
 
 /** Ruta de ESPN (p. ej. 'soccer/eng.1') de una liga, o null si ESPN no la cubre. */

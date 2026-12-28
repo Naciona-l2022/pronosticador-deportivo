@@ -24,16 +24,21 @@ export interface FinalScore {
   source: string
 }
 
+/** `score` null = marcada a mano sin marcador confirmado. */
 export type LegOutcome =
-  | { status: 'won'; score: FinalScore }
-  | { status: 'lost'; score: FinalScore }
-  /** Sin resultado final, mercado no evaluable o empate exacto en la línea. */
+  | { status: 'won'; score: FinalScore | null; manual?: boolean }
+  | { status: 'lost'; score: FinalScore | null; manual?: boolean }
+  /** Nula / push: línea exacta (total o hándicap) o marcada a mano. Cuota 1.00. */
+  | { status: 'push'; score: FinalScore | null; manual?: boolean; reason: string }
+  /** Sin resultado final o mercado no evaluable. */
   | { status: 'pending'; reason: string }
 
 export interface ParleySettlement {
   status: 'ganado' | 'perdido' | 'pendiente'
   detail: string
   legs: { leg: ParleyLeg; outcome: LegOutcome }[]
+  /** Patas nulas (push): se pagan con cuota 1.00. */
+  voided: string[]
 }
 
 /** Mercados que se pueden decidir solo con el marcador final. */
@@ -210,7 +215,7 @@ export function evaluateLeg(leg: ParleyLeg, score: FinalScore | null): LegOutcom
       const handicap = Number(leg.line.replace(',', '.'))
       if (!side || !Number.isFinite(handicap)) return { status: 'pending', reason: 'Hándicap sin equipo o línea reconocible' }
       const margin = (side === 'home' ? home - away : away - home) + handicap
-      if (margin === 0) return { status: 'pending', reason: 'Hándicap exacto (apuesta anulada): revisa manualmente' }
+      if (margin === 0) return { status: 'push', score, reason: 'Hándicap exacto: pata nula (push, cuota 1.00)' }
       return result(margin > 0)
     }
     case 'Puntos totales':
@@ -221,7 +226,7 @@ export function evaluateLeg(leg: ParleyLeg, score: FinalScore | null): LegOutcom
       const side = selectionSideOf(leg.selection, sides)
       const total = side === 'home' ? home : side === 'away' ? away : home + away
       if (total === parsed.point) {
-        return { status: 'pending', reason: 'Total exacto en la línea (apuesta anulada): revisa manualmente' }
+        return { status: 'push', score, reason: 'Total exacto en la línea: pata nula (push, cuota 1.00)' }
       }
       return result(parsed.side === 'over' ? total > parsed.point : total < parsed.point)
     }
@@ -230,8 +235,8 @@ export function evaluateLeg(leg: ParleyLeg, score: FinalScore | null): LegOutcom
   }
 }
 
-function scoreLabel(score: FinalScore): string {
-  return `${score.home} ${score.homeScore}-${score.awayScore} ${score.away}`
+function scoreLabel(score: FinalScore | null): string {
+  return score ? `${score.home} ${score.homeScore}-${score.awayScore} ${score.away} · ${score.source}` : 'marcada a mano'
 }
 
 function legLabel(leg: ParleyLeg): string {
@@ -239,8 +244,35 @@ function legLabel(leg: ParleyLeg): string {
 }
 
 /**
- * Estado del parley a partir de los marcadores finales disponibles.
- * `scores` se indexa con legMatchKey.
+ * Resultado de una pata: la marca manual (si existe) manda; si no, el
+ * marcador final confirmado.
+ */
+export function legOutcome(leg: ParleyLeg, score: FinalScore | null): LegOutcome {
+  const auto = evaluateLeg(leg, score)
+  const known = auto.status === 'pending' ? null : auto.score
+  switch (leg.estadoManual) {
+    case 'ganada':
+      return { status: 'won', score: known, manual: true }
+    case 'perdida':
+      return { status: 'lost', score: known, manual: true }
+    case 'nula':
+      return { status: 'push', score: known, manual: true, reason: 'Pata nula marcada a mano (cuota 1.00)' }
+    default:
+      return auto
+  }
+}
+
+/** Patas con la cuota que paga cada una tras liquidar (nula = 1.00). */
+export function settledLegs(legs: ParleyLeg[], settlement: Pick<ParleySettlement, 'voided'>): ParleyLeg[] {
+  const voided = new Set(settlement.voided)
+  return legs.map((leg) => (voided.has(leg.id) ? { ...leg, odds: 1 } : leg))
+}
+
+/**
+ * Estado del parley a partir de los marcadores finales disponibles y de las
+ * marcas manuales. `scores` se indexa con legMatchKey. Una pata perdida →
+ * Perdido; todas ganadas o nulas (al menos una ganada) → Ganado, pagando las
+ * nulas a 1.00; si no, Pendiente.
  */
 export function evaluateParley(
   legs: ParleyLeg[],
@@ -248,33 +280,48 @@ export function evaluateParley(
 ): ParleySettlement {
   const evaluated = legs.map((leg) => {
     const key = legMatchKey(leg)
-    return { leg, outcome: evaluateLeg(leg, key ? (scores.get(key) ?? null) : null) }
+    return { leg, outcome: legOutcome(leg, key ? (scores.get(key) ?? null) : null) }
   })
+  const voided = evaluated.filter((item) => item.outcome.status === 'push').map((item) => item.leg.id)
+  const manual = evaluated.some((item) => item.outcome.status !== 'pending' && item.outcome.manual)
+  const manualNote = manual ? ' · con patas marcadas a mano' : ''
 
   const failed = evaluated.find((item) => item.outcome.status === 'lost')
   if (failed && failed.outcome.status === 'lost') {
     return {
       status: 'perdido',
-      detail: `Falló ${legLabel(failed.leg)} (${scoreLabel(failed.outcome.score)} · ${failed.outcome.score.source})`,
+      detail: `Falló ${legLabel(failed.leg)} (${scoreLabel(failed.outcome.score)})${manualNote}`,
       legs: evaluated,
+      voided,
     }
   }
-  if (evaluated.length > 0 && evaluated.every((item) => item.outcome.status === 'won')) {
+  const won = evaluated.filter((item) => item.outcome.status === 'won').length
+  if (won > 0 && won + voided.length === evaluated.length) {
     const sources = [
       ...new Set(
-        evaluated.map((item) => (item.outcome.status === 'won' ? item.outcome.score.source : '')),
+        evaluated.flatMap((item) =>
+          (item.outcome.status === 'won' || item.outcome.status === 'push') && item.outcome.score
+            ? [item.outcome.score.source]
+            : [],
+        ),
       ),
     ].join(' y ')
+    const pushes = voided.length > 0 ? ` y ${voided.length} ${voided.length === 1 ? 'nula' : 'nulas'} (cuota 1.00)` : ''
     return {
       status: 'ganado',
-      detail: `${evaluated.length} de ${evaluated.length} patas cumplidas con resultados finales (${sources})`,
+      detail: `${won} de ${evaluated.length} patas cumplidas${pushes}${sources ? ` con resultados finales (${sources})` : ''}${manualNote}`,
       legs: evaluated,
+      voided,
     }
   }
   const pending = evaluated.filter((item) => item.outcome.status === 'pending').length
   return {
     status: 'pendiente',
-    detail: `${pending} ${pending === 1 ? 'pata pendiente' : 'patas pendientes'}`,
+    detail:
+      pending === 0
+        ? 'Todas las patas quedaron nulas: marca el parley a mano'
+        : `${pending} ${pending === 1 ? 'pata pendiente' : 'patas pendientes'}`,
     legs: evaluated,
+    voided,
   }
 }

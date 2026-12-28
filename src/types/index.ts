@@ -4,6 +4,9 @@ export type RiskLevel = 'moderada' | 'riesgo' | 'super_riesgo'
 
 export type ParleyResultStatus = 'pendiente' | 'ganado' | 'perdido'
 
+/** Estado de una pata marcado a mano (Nula = push: cuota 1.00). */
+export type LegManualStatus = 'ganada' | 'perdida' | 'nula'
+
 export type Market =
   | 'Gana'
   | 'Gana o Empata'
@@ -141,6 +144,13 @@ export interface ParleyLeg {
    * puede editar. Siempre va con cuotaManual y nunca es esDatoReal.
    */
   cuotaEstimada?: boolean
+  /**
+   * Estado marcado a mano cuando ningún feed confirma el resultado (429,
+   * demora o mercado sin estadísticas): manda sobre la liquidación automática.
+   */
+  estadoManual?: LegManualStatus
+  /** Fecha ISO de la marca manual. */
+  estadoManualAt?: string
   /** Fuente de la agenda de un partido sin cuota de la API (p. ej. 'ESPN'). */
   origenAgenda?: string
   /**

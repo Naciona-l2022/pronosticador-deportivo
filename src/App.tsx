@@ -24,6 +24,7 @@ import {
   type SportsDataSnapshot,
 } from './services/sportsDataService'
 import type {
+  LegManualStatus,
   Parley,
   ParleyFilters,
   ParleyLeg,
@@ -33,7 +34,7 @@ import type {
 import { formatCurrency } from './utils/format'
 import { countByRisk, filterParleys, groupByRisk, parleyRiskAssignment } from './utils/parley'
 import { calculateParleyPayout } from './utils/parleyCalculator'
-import { evaluateParley, isSettleableLeg, type FinalScore } from './utils/parleySettlement'
+import { evaluateParley, isSettleableLeg, settledLegs, type FinalScore } from './utils/parleySettlement'
 import { RefreshIcon } from './components/icons'
 import { useCloudParleys, type CloudSyncState } from './hooks/useCloudParleys'
 import {
@@ -230,6 +231,30 @@ interface AppProps {
   headerActions?: ReactNode
   /** Usuario autenticado: sus parleys y resultados se sincronizan en Firestore. */
   uid?: string | null
+}
+
+/**
+ * Resultado liquidado de un parley (marcadores finales + marcas manuales),
+ * o null si sigue pendiente. Las patas nulas pagan a 1.00.
+ */
+function settlementRecord(
+  parley: Parley,
+  finals: ReadonlyMap<string, FinalScore>,
+  stake: number,
+): ParleyResultRecord | null {
+  const settlement = evaluateParley(parley.legs, finals)
+  if (settlement.status === 'pendiente') return null
+  const payout = calculateParleyPayout(settledLegs(parley.legs, settlement), stake)
+  const won = settlement.status === 'ganado'
+  return {
+    status: settlement.status,
+    stake: payout.stake,
+    payout: won ? payout.payout : 0,
+    profit: won ? payout.profit : -payout.stake,
+    updatedAt: new Date().toISOString(),
+    origen: 'auto',
+    detalle: settlement.detail,
+  }
 }
 
 function App({ headerActions, uid = null }: AppProps) {
@@ -447,6 +472,40 @@ function App({ headerActions, uid = null }: AppProps) {
     )
   }
 
+  /**
+   * Respaldo manual: marca una pata como Ganada / Perdida / Nula (o la
+   * devuelve a Pendiente con null) cuando ningún feed confirma el resultado.
+   * Recalcula el parley (retorno y ganancia en COP) y se sincroniza con
+   * Firestore. Un parley cerrado a mano completo no se toca.
+   */
+  function setLegManualStatus(parley: Parley, legId: string, status: LegManualStatus | null) {
+    const legs = parley.legs.map((leg) => {
+      if (leg.id !== legId) return leg
+      const next = { ...leg }
+      if (status) {
+        next.estadoManual = status
+        next.estadoManualAt = new Date().toISOString()
+      } else {
+        delete next.estadoManual
+        delete next.estadoManualAt
+      }
+      return next
+    })
+    setCustomParleys((current) => current.map((item) => (item.id === parley.id ? { ...item, legs } : item)))
+    const existing = results[parley.id]
+    if (existing && existing.origen !== 'auto') return
+    const record = settlementRecord({ ...parley, legs }, knownFinals.current, existing?.stake ?? stake)
+    setResults((current) => {
+      const previous = current[parley.id]
+      if (previous && previous.origen !== 'auto') return current
+      const next = { ...current }
+      if (record) next[parley.id] = record
+      else delete next[parley.id]
+      return next
+    })
+    setSettlementTick((value) => value + 1)
+  }
+
   /** Elimina el parley y su resultado (se borra también de la nube). */
   function deleteParley(parley: Parley) {
     setCustomParleys((current) => current.filter((item) => item.id !== parley.id))
@@ -661,6 +720,8 @@ function App({ headerActions, uid = null }: AppProps) {
   useEffect(() => {
     settlementState.current = { results, stake, parleys: allParleys }
   }, [results, stake, allParleys])
+  /** Todos los marcadores finales confirmados en esta sesión (nunca se descartan). */
+  const knownFinals = useRef(new Map<string, FinalScore>())
   const settlementInFlight = useRef<Promise<number> | null>(null)
   const settlementRerun = useRef(false)
 
@@ -680,34 +741,31 @@ function App({ headerActions, uid = null }: AppProps) {
         return next
       })
 
+      for (const [key, final] of finals) knownFinals.current.set(key, final)
+
       const latest = settlementState.current
       const updates: Record<string, ParleyResultRecord> = {}
+      let count = 0
       for (const parley of latest.parleys) {
-        // Ya liquidado o cerrado a mano (Ganado/Perdido): no se toca.
-        if (parley.id in latest.results) continue
-        if (!parley.legs.some(isSettleableLeg)) continue
-        const settlement = evaluateParley(parley.legs, finals)
-        if (settlement.status === 'pendiente') continue
-        const payout = calculateParleyPayout(parley.legs, latest.stake)
-        const won = settlement.status === 'ganado'
-        updates[parley.id] = {
-          status: settlement.status,
-          stake: payout.stake,
-          payout: won ? payout.payout : 0,
-          profit: won ? payout.profit : -payout.stake,
-          updatedAt: new Date().toISOString(),
-          origen: 'auto',
-          detalle: settlement.detail,
-        }
+        const existing = latest.results[parley.id]
+        // Cerrado a mano (Ganado/Perdido del parley completo): no se toca.
+        if (existing && existing.origen !== 'auto') continue
+        if (!parley.legs.some(isSettleableLeg) && !parley.legs.some((leg) => leg.estadoManual)) continue
+        const record = settlementRecord(parley, knownFinals.current, existing?.stake ?? latest.stake)
+        // Pendiente: nunca borra un resultado (los datos pueden ser parciales).
+        if (!record) continue
+        if (existing && existing.status === record.status && existing.payout === record.payout) continue
+        updates[parley.id] = record
+        if (!existing) count += 1
       }
-      const count = Object.keys(updates).length
-      if (count > 0) {
+      if (Object.keys(updates).length > 0) {
         // Se marca de inmediato para que otra pasada no lo cuente dos veces.
         latest.results = { ...latest.results, ...updates }
         setResults((current) => {
           const next = { ...current }
           for (const [id, record] of Object.entries(updates)) {
-            if (!(id in next)) next[id] = record
+            if (next[id] && next[id].origen !== 'auto') continue
+            next[id] = record
           }
           return next
         })
@@ -815,6 +873,13 @@ function App({ headerActions, uid = null }: AppProps) {
     const stakes: Record<string, number> = {}
     for (const [id, record] of Object.entries(results)) stakes[id] = record.stake
     return stakes
+  }, [results])
+
+  // Retorno de los parleys ganados ya liquidados (las patas nulas pagan 1.00).
+  const recordedPayouts = useMemo(() => {
+    const payouts: Record<string, number> = {}
+    for (const [id, record] of Object.entries(results)) if (record.status === 'ganado') payouts[id] = record.payout
+    return payouts
   }, [results])
 
   const resultStatuses = useMemo(() => {
@@ -988,12 +1053,14 @@ function App({ headerActions, uid = null }: AppProps) {
                       parleys={section.parleys}
                       stake={stake}
                       recordedStakes={recordedStakes}
+                      recordedPayouts={recordedPayouts}
                       results={resultStatuses}
                       autoNotes={autoNotes}
                       legStates={legStates}
                       onResultChange={handleResultChange}
                       onDelete={deleteParley}
                       onLegOddsChange={updateLegOdds}
+                      onLegManualStatus={setLegManualStatus}
                       todayKey={todayKey}
                     />
                   ))}
@@ -1007,12 +1074,14 @@ function App({ headerActions, uid = null }: AppProps) {
                   parleys={section.parleys}
                   stake={stake}
                   recordedStakes={recordedStakes}
+                  recordedPayouts={recordedPayouts}
                   results={resultStatuses}
                   autoNotes={autoNotes}
                   legStates={legStates}
                   onResultChange={handleResultChange}
                   onDelete={deleteParley}
                   onLegOddsChange={updateLegOdds}
+                  onLegManualStatus={setLegManualStatus}
                   todayKey={todayKey}
                 />
               ))

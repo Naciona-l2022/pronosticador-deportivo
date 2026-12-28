@@ -1331,6 +1331,8 @@ const MIN_MATCH_DURATION_MS: Record<Sport, number> = {
   tenis: 60 * MIN,
 }
 const SETTLE_MARKETS = SCORE_MARKETS
+/** Marcador general de fútbol de ESPN (respaldo por fecha). */
+const ESPN_ALL_SOCCER = 'espn:all'
 /** Máximo de búsquedas en TheSportsDB por pasada (cola del plan gratuito). */
 const MAX_TSDB_SEARCHES = 12
 
@@ -1350,9 +1352,15 @@ interface PendingLeg {
   start: number
 }
 
+/**
+ * Mismo partido: los dos equipos (nombres normalizados: sin tildes, sin
+ * CD/FC/SC…, local y visitante en cualquier orden) y la misma hora o, si el
+ * feed movió la hora, el mismo día en Colombia.
+ */
 function matchesPending(pending: PendingLeg, home: string, away: string, start: number): boolean {
   return (
-    Math.abs(start - pending.start) <= SAME_MATCH_WINDOW_MS &&
+    (Math.abs(start - pending.start) <= SAME_MATCH_WINDOW_MS ||
+      (!Number.isNaN(start) && bogotaDateKey(start) === bogotaDateKey(pending.start))) &&
     ((sameTeamName(home, pending.home) && sameTeamName(away, pending.away)) ||
       (sameTeamName(home, pending.away) && sameTeamName(away, pending.home)))
   )
@@ -1371,16 +1379,20 @@ async function espnStates(
   const todayKey = bogotaDateKey(Date.now())
   await Promise.all(
     pending.map(async (item) => {
-      if (!item.leagueKey || !hasLiveFeed(item.leagueKey)) return
       const day = bogotaDateKey(item.start)
-      const results = await Promise.all(
-        [day, addDays(day, 1)].map((value) =>
-          fetchLiveDay(item.leagueKey as string, item.leg.sport, value, todayKey, force),
-        ),
-      )
-      const game = results
-        .flatMap((result) => result.games)
-        .find((candidate) => matchesPending(item, candidate.home, candidate.away, Date.parse(candidate.start)))
+      const lookup = async (leagueKey: string) => {
+        const results = await Promise.all(
+          [day, addDays(day, 1)].map((value) => fetchLiveDay(leagueKey, item.leg.sport, value, todayKey, force)),
+        )
+        return results
+          .flatMap((result) => result.games)
+          .find((candidate) => matchesPending(item, candidate.home, candidate.away, Date.parse(candidate.start)))
+      }
+      let game = item.leagueKey && hasLiveFeed(item.leagueKey) ? await lookup(item.leagueKey) : undefined
+      // Liga desconocida (p. ej. competición de API-Sports) o partido que no
+      // está en esa liga (copa, otra fase): se busca por fecha y equipos en
+      // el marcador general de fútbol de ESPN.
+      if (!game && item.leg.sport === 'futbol') game = await lookup(ESPN_ALL_SOCCER)
       if (!game) return
       if (notStartedYet(game.start) && game.status !== 'postponed') {
         states.set(item.key, {
@@ -1422,7 +1434,7 @@ async function oddsFinals(pending: PendingLeg[], found: Map<string, FinalScore>)
   const byLeague = new Map<string, PendingLeg[]>()
   for (const item of pending) {
     const leagueKey = item.leagueKey
-    if (!leagueKey || leagueKey.startsWith('tsdb:') || found.has(item.key)) continue
+    if (!leagueKey || leagueKey.startsWith('tsdb:') || leagueKey.startsWith('espn:') || found.has(item.key)) continue
     if (item.start < now - ODDS_SCORES_DAYS * DAY_MS) continue
     byLeague.set(leagueKey, [...(byLeague.get(leagueKey) ?? []), item])
   }
@@ -1455,6 +1467,109 @@ async function oddsFinals(pending: PendingLeg[], found: Map<string, FinalScore>)
       }
     }
   }
+}
+
+/** Máximo de consultas de resultado a API-Sports por pasada (cuidan el cupo diario). */
+const MAX_APISPORTS_RESULTS = 6
+
+/** Id de API-Sports de la pata (eventoId "apisports-f-123" / "apisports-b-456"). */
+export function apiSportsResultId(leg: ParleyLeg): { sport: 'futbol' | 'baloncesto'; id: string } | null {
+  const found = /^apisports-(f|b)-(\d{1,10})$/.exec(leg.eventoId ?? '')
+  if (!found) return null
+  return { sport: found[1] === 'f' ? 'futbol' : 'baloncesto', id: found[2] }
+}
+
+/**
+ * Resultado por id de partido en API-Sports (vía Worker, con caché de 30
+ * días para finales). Respeta el cupo: el Worker responde 409 si queda poco
+ * y, ante 429, la app ya está en pausa (solo caché).
+ */
+async function apiSportsFinals(
+  pending: PendingLeg[],
+  found: Map<string, FinalScore>,
+  states: Map<string, LegMatchState>,
+) {
+  if (!oddsProxyEnabled()) return
+  let calls = 0
+  for (const item of pending) {
+    if (found.has(item.key)) continue
+    const ref = apiSportsResultId(item.leg)
+    if (!ref || ref.sport !== (item.leg.sport === 'baloncesto' ? 'baloncesto' : 'futbol')) continue
+    if (calls >= MAX_APISPORTS_RESULTS) return
+    calls += 1
+    let data: unknown
+    try {
+      data = (await oddsProxyGet('apisports/result', { sport: ref.sport, id: ref.id })).data
+    } catch {
+      continue // Sin clave, sin cupo, 429 o sin datos: sigue el siguiente respaldo.
+    }
+    if (!isRecord(data)) continue
+    const home = text(data.home)
+    const away = text(data.away)
+    const status = text(data.status)
+    const homeScore = score(data.homeScore)
+    const awayScore = score(data.awayScore)
+    if (!home || !away) continue
+    // Mismo id: basta con que los equipos coincidan (sin exigir la hora).
+    const sameTeams =
+      (sameTeamName(home, item.home) && sameTeamName(away, item.away)) ||
+      (sameTeamName(home, item.away) && sameTeamName(away, item.home))
+    if (!sameTeams) continue
+    if (status === 'finished' && homeScore !== null && awayScore !== null) {
+      found.set(item.key, { home, away, homeScore, awayScore, source: 'API-Sports' })
+    } else if ((status === 'live' || status === 'postponed') && !states.has(item.key)) {
+      states.set(item.key, {
+        status,
+        home,
+        away,
+        homeScore: status === 'live' ? homeScore : null,
+        awayScore: status === 'live' ? awayScore : null,
+        detail: null,
+        source: 'API-Sports',
+      })
+    }
+  }
+}
+
+/* Caché local de marcadores finales confirmados (no cambian): evita que una
+ * pata ya resuelta vuelva a "Sin confirmar" por un 429 o un feed lento. */
+const FINALS_STORAGE_KEY = 'ganaplay-finals-v1'
+const FINALS_MAX = 400
+const FINALS_TTL_MS = 45 * DAY_MS
+
+type StoredFinal = FinalScore & { at: number }
+
+function readStoredFinals(): Record<string, StoredFinal> {
+  try {
+    const raw = window.localStorage.getItem(FINALS_STORAGE_KEY)
+    const parsed: unknown = raw ? JSON.parse(raw) : {}
+    return isRecord(parsed) ? (parsed as Record<string, StoredFinal>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function storeFinals(finals: ReadonlyMap<string, FinalScore>) {
+  if (finals.size === 0) return
+  try {
+    const now = Date.now()
+    const stored = readStoredFinals()
+    for (const [key, final] of finals) stored[key] = { ...final, at: stored[key]?.at ?? now }
+    const entries = Object.entries(stored)
+      .filter(([, value]) => isRecord(value) && now - Number(value.at) < FINALS_TTL_MS)
+      .sort(([, a], [, b]) => b.at - a.at)
+      .slice(0, FINALS_MAX)
+    window.localStorage.setItem(FINALS_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)))
+  } catch {
+    // Sin almacenamiento: se vuelve a consultar la próxima vez.
+  }
+}
+
+/** Marcador final guardado en este dispositivo para un partido (legMatchKey). */
+export function storedFinal(key: string): FinalScore | null {
+  const value = readStoredFinals()[key]
+  if (!value || typeof value.homeScore !== 'number' || typeof value.awayScore !== 'number') return null
+  return { home: value.home, away: value.away, homeScore: value.homeScore, awayScore: value.awayScore, source: value.source }
 }
 
 /** Respaldo: búsqueda del partido en TheSportsDB (resultados de cualquier fecha). */
@@ -1588,6 +1703,14 @@ export async function fetchLegStates(
       start,
     })
   }
+  // Finales ya confirmados en este dispositivo: no se vuelven a consultar.
+  for (const key of [...pending.keys()]) {
+    const final = storedFinal(key)
+    if (!final) continue
+    finals.set(key, final)
+    states.set(key, { status: 'finished', home: final.home, away: final.away, homeScore: final.homeScore, awayScore: final.awayScore, detail: null, source: final.source })
+    pending.delete(key)
+  }
   if (pending.size === 0) return { states, finals }
 
   const list = [...pending.values()]
@@ -1604,8 +1727,10 @@ export async function fetchLegStates(
       SETTLE_MARKETS.has(item.leg.market) &&
       item.start + MIN_MATCH_DURATION_MS[item.leg.sport] <= now,
   )
+  await apiSportsFinals(needFinals, finals, states)
   await oddsFinals(needFinals, finals)
   await sportsDbFinals(needFinals, finals)
+  storeFinals(new Map([...finals].filter(([key]) => pending.has(key))))
 
   markFinished(list, states, finals)
   for (const item of list) {

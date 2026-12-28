@@ -730,3 +730,85 @@ export function normalizePrediction(fixture: string, item: unknown): ResearchPay
       : null
   return { fixture, home, away, h2h, percent }
 }
+
+/* ------------------------------------------------------------------ */
+/* Resultado de un partido por id (liquidación de parleys)             */
+/* ------------------------------------------------------------------ */
+
+/** Resultado final guardado 30 días (no cambia); sin terminar, 20 minutos. */
+export const RESULT_FINAL_TTL = 30 * 24 * 60 * 60
+export const RESULT_OPEN_TTL = 20 * 60
+
+const FINISHED = { futbol: new Set(['FT', 'AET', 'PEN']), baloncesto: new Set(['FT', 'AOT']) }
+const CALLED_OFF = new Set(['PST', 'CANC', 'ABD', 'AWD', 'WO', 'SUSP', 'INT'])
+
+export interface ResultPayload {
+  id: string
+  sport: ApiSportsSport
+  home: string
+  away: string
+  start: string | null
+  status: 'finished' | 'live' | 'upcoming' | 'postponed'
+  /** Fútbol: marcador del tiempo reglamentario (90'); baloncesto: total con prórrogas. */
+  homeScore: number | null
+  awayScore: number | null
+  /** Código corto de API-Sports (FT, AET, PEN, NS…). */
+  short: string | null
+}
+
+function scoreOf(value: unknown): number | null {
+  const parsed = typeof value === 'number' ? value : Number.parseInt(String(value ?? ''), 10)
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null
+}
+
+/**
+ * Respuesta compacta de /fixtures?id= (fútbol) o /games?id= (baloncesto).
+ * Null si no trae equipos.
+ */
+export function normalizeResult(sport: ApiSportsSport, id: string, item: unknown): ResultPayload | null {
+  if (!isRecord(item) || !isRecord(item.teams)) return null
+  const home = isRecord(item.teams.home) ? text(item.teams.home.name) : null
+  const away = isRecord(item.teams.away) ? text(item.teams.away.name) : null
+  if (!home || !away) return null
+  const info = sport === 'futbol' && isRecord(item.fixture) ? item.fixture : item
+  const short = isRecord(info.status) ? text(info.status.short) : null
+  const start = startOf(info.timestamp, info.date)
+  let homeScore: number | null
+  let awayScore: number | null
+  if (sport === 'futbol') {
+    const goals = isRecord(item.goals) ? item.goals : {}
+    homeScore = scoreOf(goals.home)
+    awayScore = scoreOf(goals.away)
+    // Las apuestas se liquidan con el tiempo reglamentario: con prórroga o
+    // penales se usa el marcador del minuto 90 (score.fulltime).
+    const fulltime = isRecord(item.score) && isRecord(item.score.fulltime) ? item.score.fulltime : null
+    if ((short === 'AET' || short === 'PEN') && fulltime && scoreOf(fulltime.home) !== null && scoreOf(fulltime.away) !== null) {
+      homeScore = scoreOf(fulltime.home)
+      awayScore = scoreOf(fulltime.away)
+    }
+  } else {
+    const scores = isRecord(item.scores) ? item.scores : {}
+    homeScore = isRecord(scores.home) ? scoreOf(scores.home.total) : null
+    awayScore = isRecord(scores.away) ? scoreOf(scores.away.total) : null
+  }
+  const status: ResultPayload['status'] =
+    short && FINISHED[sport].has(short)
+      ? 'finished'
+      : short && CALLED_OFF.has(short)
+        ? 'postponed'
+        : !short || NOT_STARTED.has(short)
+          ? 'upcoming'
+          : 'live'
+  const finished = status === 'finished' && homeScore !== null && awayScore !== null
+  return {
+    id,
+    sport,
+    home,
+    away,
+    start: start === null ? null : new Date(start).toISOString(),
+    status: status === 'finished' && !finished ? 'live' : status,
+    homeScore,
+    awayScore,
+    short,
+  }
+}

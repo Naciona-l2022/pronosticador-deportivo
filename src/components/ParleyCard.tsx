@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import type { Parley, ParleyResultStatus, Sport } from '../types'
+import type { LegManualStatus, Parley, ParleyResultStatus, Sport } from '../types'
 import {
   formatCurrency,
   formatOdds,
@@ -43,6 +43,10 @@ interface ParleyCardProps {
   onDelete?: () => void
   /** Ajusta la cuota de una pata estimada o manual (solo parleys pendientes). */
   onLegOddsChange?: (legId: string, odds: number) => void
+  /** Retorno registrado si el parley ya se liquidó como Ganado (patas nulas a 1.00). */
+  recordedPayout?: number
+  /** Marca a mano el estado de una pata sin resultado confirmado. */
+  onLegManualStatus?: (legId: string, status: LegManualStatus | null) => void
 }
 
 /** Botón "Eliminar" con confirmación en línea (sin diálogos del navegador). */
@@ -105,13 +109,23 @@ export function ParleyCard({
   onDelete,
   todayKey,
   onLegOddsChange,
+  recordedPayout,
+  onLegManualStatus,
 }: ParleyCardProps) {
   const { totalOdds } = calculateParley(parley.legs)
   // Nivel según la cuota total actual; entre tramos, el más cercano.
   const assignment = parleyRiskAssignment(parley)
   const risk = assignment.level
   const fitNote = riskFitNote(totalOdds, assignment)
-  const payout = calculatePayout(stake, totalOdds)
+  const potential = calculatePayout(stake, totalOdds)
+  // Ganado: el retorno registrado (con patas nulas pagadas a 1.00).
+  const payout =
+    resultStatus === 'ganado' && recordedPayout !== undefined
+      ? { stake: potential.stake, payout: recordedPayout, profit: recordedPayout - potential.stake }
+      : potential
+  // Respaldo manual por pata: parleys pendientes o liquidados automáticamente
+  // (un parley cerrado a mano completo no se reabre desde las patas).
+  const manualEnabled = Boolean(onLegManualStatus) && (resultStatus === 'pendiente' || autoNote !== undefined)
   const sports = getParleySports(parley)
   const liveLegs = parley.legs.filter((leg) => leg.esDatoReal).length
   const manualLegs = parley.legs.filter((leg) => !leg.esDatoReal && leg.cuotaManual).length
@@ -355,6 +369,9 @@ export function ParleyCard({
                   onLegOddsChange && resultStatus === 'pendiente'
                     ? (odds) => onLegOddsChange(leg.id, odds)
                     : undefined
+                }
+                onManualStatus={
+                  manualEnabled && onLegManualStatus ? (status) => onLegManualStatus(leg.id, status) : undefined
                 }
               />
             ))}

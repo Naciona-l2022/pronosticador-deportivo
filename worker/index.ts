@@ -32,6 +32,9 @@ import {
   diagnosticGet,
   nextBogotaMidnight,
   normalizePrediction,
+  normalizeResult,
+  RESULT_FINAL_TTL,
+  RESULT_OPEN_TTL,
   perMinuteLimit,
   RESEARCH_RESERVE,
   RESEARCH_TTL,
@@ -743,10 +746,29 @@ async function handleApiSportsBoard(request: Request, url: URL, env: Env, ctx: E
  * (más una copia de respaldo de 3 días). Solo gasta cupo si quedan más de
  * RESEARCH_RESERVE consultas del día (los tableros de cuotas van primero).
  */
-async function handleApiSportsResearch(request: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const fixture = url.searchParams.get('fixture') ?? ''
-  if (!/^\d{1,10}$/.test(fixture)) return errorResponse(400, 'PARAM_NOT_ALLOWED', 'Partido no válido.')
-  const key = `apisports/research?fixture=${fixture}`
+interface LookupBuild {
+  /** null = API-Sports no tiene el dato (se recuerda como 404 por `ttl`). */
+  payload: unknown
+  ttl: number
+}
+
+interface LookupOptions {
+  key: string
+  /** Mensajes y códigos propios de la ruta. */
+  unavailable: string
+  noCache: string
+  notFound: { code: string; message: string; ttl: number }
+  budget: { code: string; message: string }
+  build: (budget: Budget) => Promise<LookupBuild>
+}
+
+/**
+ * Consulta puntual a API-Sports (investigación, resultado de un partido)
+ * con caché de KV, copia "stale" de 3 días, errores recordados (sin
+ * reintentar antes de que caduquen) y reserva de cupo para los tableros.
+ */
+async function apiSportsLookup(request: Request, env: Env, ctx: ExecutionContext, options: LookupOptions): Promise<Response> {
+  const { key } = options
   const staleKeyName = `stale|${key}`
   const reply = (entry: CachedBody, cache: string) =>
     new Response(entry.body, {
@@ -772,16 +794,16 @@ async function handleApiSportsResearch(request: Request, url: URL, env: Env, ctx
     return errorResponse(status, code, message)
   }
   // Error reciente (429, sin datos…): no se vuelve a consultar hasta que caduque.
-  if (cached) return fallback(upstreamErrorCode(cached.body) ?? 'APISPORTS_UNAVAILABLE', cached.status, 'Investigación de API-Sports no disponible por ahora.')
+  if (cached) return fallback(upstreamErrorCode(cached.body) ?? 'APISPORTS_UNAVAILABLE', cached.status, options.unavailable)
   if (request.headers.get('x-ganaplay-mode') === 'cache-only') {
-    return fallback('NO_CACHED_DATA', 404, 'No hay investigación guardada para este partido.')
+    return fallback('NO_CACHED_DATA', 404, options.noCache)
   }
   if (!env.APISPORTS_KEY?.trim()) return fallback('APISPORTS_MISSING_KEY', 503, 'Falta el secreto APISPORTS_KEY en el Worker.')
   const block = await readApiSportsBlock(env)
   if (block) return fallback(block.code, apiSportsStatus(block.code), block.message)
-  // Cupo reservado para los tableros de cuotas: la investigación espera.
+  // Cupo reservado para los tableros de cuotas: la consulta puntual espera.
   if ((await usedToday(env, bogotaDate(Date.now()))) >= dailyLimit(env) - RESEARCH_RESERVE) {
-    return fallback('RESEARCH_BUDGET', 409, 'Cupo de API-Sports reservado para las cuotas: la investigación usa ESPN.')
+    return fallback(options.budget.code, 409, options.budget.message)
   }
 
   let pending = inFlight.get(key)
@@ -789,14 +811,14 @@ async function handleApiSportsResearch(request: Request, url: URL, env: Env, ctx
     const build = async (): Promise<CachedBody> => {
       const now = Date.now()
       try {
-        const items = await apiSportsGet(env, 'futbol', 'predictions', { fixture }, dailyBudget(env, ctx))
-        const payload = normalizePrediction(fixture, items[0])
+        const { payload, ttl } = await options.build(dailyBudget(env, ctx))
         if (!payload) {
-          return { status: 404, body: JSON.stringify({ error_code: 'NO_RESEARCH', message: 'API-Sports no tiene estadísticas de este partido.' }), remaining: null, used: null, savedAt: now, expiresAt: now + RESEARCH_TTL * 1000 }
+          const { code, message, ttl: missTtl } = options.notFound
+          return { status: 404, body: JSON.stringify({ error_code: code, message }), remaining: null, used: null, savedAt: now, expiresAt: now + missTtl * 1000 }
         }
-        const entry: CachedBody = { status: 200, body: JSON.stringify(payload), remaining: null, used: null, savedAt: now, expiresAt: now + RESEARCH_TTL * 1000 }
+        const entry: CachedBody = { status: 200, body: JSON.stringify(payload), remaining: null, used: null, savedAt: now, expiresAt: now + ttl * 1000 }
         writeCache(env, ctx, key, entry)
-        writeCache(env, ctx, staleKeyName, { ...entry, expiresAt: now + 3 * 24 * 60 * 60 * 1000 })
+        writeCache(env, ctx, staleKeyName, { ...entry, expiresAt: now + Math.max(ttl, 3 * 24 * 60 * 60) * 1000 })
         return entry
       } catch (error) {
         const code: ApiSportsCode = error instanceof ApiSportsError ? error.code : 'APISPORTS_UNAVAILABLE'
@@ -810,7 +832,7 @@ async function handleApiSportsResearch(request: Request, url: URL, env: Env, ctx
           remaining: null,
           used: null,
           savedAt: now,
-          expiresAt: now + (code === 'APISPORTS_PLAN' ? RESEARCH_TTL : ERROR_TTL) * 1000,
+          expiresAt: now + (code === 'APISPORTS_PLAN' ? options.notFound.ttl : ERROR_TTL) * 1000,
         }
       }
     }
@@ -830,6 +852,47 @@ async function handleApiSportsResearch(request: Request, url: URL, env: Env, ctx
     }
   })()
   return fallback(code, entry.status, message)
+}
+
+async function handleApiSportsResearch(request: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const fixture = url.searchParams.get('fixture') ?? ''
+  if (!/^\d{1,10}$/.test(fixture)) return errorResponse(400, 'PARAM_NOT_ALLOWED', 'Partido no válido.')
+  return apiSportsLookup(request, env, ctx, {
+    key: `apisports/research?fixture=${fixture}`,
+    unavailable: 'Investigación de API-Sports no disponible por ahora.',
+    noCache: 'No hay investigación guardada para este partido.',
+    notFound: { code: 'NO_RESEARCH', message: 'API-Sports no tiene estadísticas de este partido.', ttl: RESEARCH_TTL },
+    budget: { code: 'RESEARCH_BUDGET', message: 'Cupo de API-Sports reservado para las cuotas: la investigación usa ESPN.' },
+    build: async (budget) => {
+      const items = await apiSportsGet(env, 'futbol', 'predictions', { fixture }, budget)
+      return { payload: normalizePrediction(fixture, items[0]), ttl: RESEARCH_TTL }
+    },
+  })
+}
+
+/**
+ * Resultado de un partido de API-Sports por id (fútbol: /fixtures?id=,
+ * baloncesto: /games?id=) para liquidar parleys cuando ESPN no lo tiene.
+ * Final: 30 días en caché; sin terminar: 20 minutos.
+ */
+async function handleApiSportsResult(request: Request, url: URL, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const id = url.searchParams.get('id') ?? ''
+  const sport = url.searchParams.get('sport') ?? 'futbol'
+  if (!/^\d{1,10}$/.test(id) || (sport !== 'futbol' && sport !== 'baloncesto')) {
+    return errorResponse(400, 'PARAM_NOT_ALLOWED', 'Partido no válido.')
+  }
+  return apiSportsLookup(request, env, ctx, {
+    key: `apisports/result?sport=${sport}&id=${id}`,
+    unavailable: 'Resultado de API-Sports no disponible por ahora.',
+    noCache: 'No hay resultado guardado para este partido.',
+    notFound: { code: 'NO_RESULT', message: 'API-Sports no tiene este partido.', ttl: RESULT_OPEN_TTL },
+    budget: { code: 'RESULT_BUDGET', message: 'Cupo de API-Sports reservado para las cuotas: el resultado se busca en ESPN.' },
+    build: async (budget) => {
+      const items = await apiSportsGet(env, sport, sport === 'futbol' ? 'fixtures' : 'games', { id }, budget)
+      const payload = normalizeResult(sport, id, items[0])
+      return { payload, ttl: payload?.status === 'finished' ? RESULT_FINAL_TTL : RESULT_OPEN_TTL }
+    },
+  })
 }
 
 /** Último resultado de un tablero por deporte (sin secretos), para /status. */
@@ -1049,6 +1112,7 @@ async function handleOdds(request: Request, env: Env, ctx: ExecutionContext): Pr
   if (path === 'apisports/board') return handleApiSportsBoard(request, url, env, ctx)
   if (path === 'apisports/diagnose') return handleApiSportsDiagnose(url, env, ctx)
   if (path === 'apisports/research') return handleApiSportsResearch(request, url, env, ctx)
+  if (path === 'apisports/result') return handleApiSportsResult(request, url, env, ctx)
 
   const route = ROUTES.find((item) => item.pattern.test(path))
   if (!route) return errorResponse(404, 'ROUTE_NOT_ALLOWED', 'Ruta no permitida.')
